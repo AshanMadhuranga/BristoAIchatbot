@@ -1,0 +1,88 @@
+﻿# Local environment configuration (commit sanitized templates only)
+.env
+.env.*
+!.env.example
+.envrc
+
+# Dependencies and Python environments
+node_modules/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+
+# Build output, caches and test artifacts
+dist/
+build/
+.pytest_cache/
+pytest-cache-files-*/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.vite/
+.cache/
+.npm/
+coverage/
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+junit.xml
+test-results/
+playwright-report/
+*.tsbuildinfo
+*.log
+
+# Private uploads, local databases, exports and backups
+data/
+private-storage/
+uploads/
+backups/
+dumps/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.dump
+*.backup
+*.bak
+
+# Credentials, signing keys and provider configuration
+secrets/
+credentials/
+.aws/
+.supabase/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa
+id_ed25519
+credentials.json
+credentials-*.json
+service-account*.json
+service_account*.json
+*service-account-key*.json
+token.json
+tokens.json
+.npmrc
+.pypirc
+.netrc
+
+# Machine-specific editor and OS state
+.vscode/
+.idea/
+.vs/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# Keep source, migrations, documentation, templates and lockfiles tracked.
+# Do not add broad *.sql or *.json exclusions: those can hide required source.
