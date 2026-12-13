@@ -42,16 +42,24 @@ def engine():
     )
     engine = create_engine(url)
     previous = os.environ.get("DATABASE_URL")
+    previous_migration = os.environ.get("MIGRATION_DATABASE_URL")
     os.environ["DATABASE_URL"] = url
+    os.environ["MIGRATION_DATABASE_URL"] = url
     get_settings.cache_clear()
     config = Config("alembic.ini")
-    command.upgrade(config, "head")
-    command.check(config)
-    if previous is None:
-        os.environ.pop("DATABASE_URL", None)
-    else:
-        os.environ["DATABASE_URL"] = previous
-    get_settings.cache_clear()
+    try:
+        command.upgrade(config, "head")
+        command.check(config)
+    finally:
+        for name, value in (
+            ("DATABASE_URL", previous),
+            ("MIGRATION_DATABASE_URL", previous_migration),
+        ):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        get_settings.cache_clear()
     yield engine
     engine.dispose()
 
