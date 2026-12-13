@@ -1,5 +1,8 @@
 # Architecture - Phase 2
 
+Current messaging and runtime-role architecture is documented in
+[Phase 3B](phase3b.md). The Phase 2 diagram below remains a foundation reference.
+
 ```mermaid
 flowchart LR
   Browser[React staff shell] --> API[FastAPI]

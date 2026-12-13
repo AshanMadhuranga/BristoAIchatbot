@@ -1,5 +1,17 @@
 # Bristo AI - Phase 2
 
+Phase 3B adds a restricted database runtime role, durable WhatsApp outbox, mocked
+Cloud API sender tests and delivery status reconciliation. Sending remains disabled.
+See [Phase 3B setup, security and validation](docs/phase3b.md). Alembic now reads
+`MIGRATION_DATABASE_URL` from private `backend/.env.migrations`; application
+`DATABASE_URL` uses `bristo_runtime`. Existing Phase 1/2 setup below is historical;
+use the Phase 3B provisioning instructions when configuring database credentials.
+
+Phase 3A receive-only WhatsApp webhook is now implemented locally. See
+[the assessment, validation results and safe test runbook](docs/phase3a.md).
+PostgreSQL persistence/concurrency and synthetic HTTP verification pass. Live Meta
+delivery remains outstanding; see the runbook's controlled-integration gates.
+
 Phase 2 adds relational models, private local storage, guarded development APIs and fictional seeds. No completed chatbot, official data or connected external services. Dashboard modules remain development placeholders.
 
 ## Structure

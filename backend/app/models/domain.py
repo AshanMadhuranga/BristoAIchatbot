@@ -333,3 +333,53 @@ class IntegrationJob(Record, Base):
     __table_args__ = (
         CheckConstraint("attempts >= 0", name="job_attempts_nonnegative"),
     )
+
+
+class WhatsAppOutbound(Record, Base):
+    """Durable dispatch metadata; message body stays in the existing Message table."""
+
+    __tablename__ = "whatsapp_outbound"
+    __table_args__ = (
+        UniqueConstraint("account_id", "idempotency_key"),
+        CheckConstraint("attempts >= 0", name="outbound_attempts_nonnegative"),
+    )
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id"), unique=True
+    )
+    account_id: Mapped[str] = mapped_column(String(200))
+    recipient: Mapped[str] = mapped_column(String(255))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    state: Mapped[str] = mapped_column(
+        status_type(
+            "outbound_state",
+            "pending",
+            "sending",
+            "sent",
+            "delivered",
+            "read",
+            "failed",
+            "uncertain",
+        ),
+        default="pending",
+        index=True,
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[Message] = relationship()
+
+
+class WhatsAppReceipt(Record, Base):
+    """Minimal durable status inbox, including statuses arriving before send results."""
+
+    __tablename__ = "whatsapp_receipts"
+    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    account_id: Mapped[str] = mapped_column(String(200), index=True)
+    external_id: Mapped[str] = mapped_column(String(255), index=True)
+    recipient: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(64))
+    provider_timestamp: Mapped[str] = mapped_column(String(20))
+    callback_id: Mapped[str | None] = mapped_column(String(128))
