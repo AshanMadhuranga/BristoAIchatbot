@@ -5,9 +5,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.development import router as development_router
 from app.api.health import router
+from app.api.whatsapp import router as whatsapp_router
 from app.core.config import get_settings
+from app.core.webhook_privacy import WebhookQueryPrivacy
 
 app = FastAPI(title="Bristo AI API", version="0.1.0")
+app.add_middleware(WebhookQueryPrivacy)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origins,
@@ -15,6 +18,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 app.include_router(router, prefix="/api/v1")
+app.include_router(whatsapp_router, prefix="/api/v1")
 
 
 app.include_router(development_router, prefix="/api/v1")
