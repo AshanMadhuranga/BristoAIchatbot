@@ -1,5 +1,9 @@
 # Bristo AI - Phase 2
 
+Phase 4A adds explicit multilingual AI draft processing, approved-only pgvector
+retrieval, and offline provider tests. OpenAI access and WhatsApp sending remain
+disabled. See [Phase 4A architecture, setup and verification](docs/phase4a.md).
+
 Phase 3B adds a restricted database runtime role, durable WhatsApp outbox, mocked
 Cloud API sender tests and delivery status reconciliation. Sending remains disabled.
 See [Phase 3B setup, security and validation](docs/phase3b.md). Alembic now reads
