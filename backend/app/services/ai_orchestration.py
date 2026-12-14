@@ -1,0 +1,289 @@
+"""Explicit draft-only processing; never enqueues or imports outbound services."""
+
+from dataclasses import asdict
+from datetime import timedelta
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy.orm import Session
+
+from app.integrations.ai import AIProviderError, ContextMessage, Draft, Understanding
+from app.models.domain import (
+    AIProcessing,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    Message,
+    StorageObject,
+    WhatsAppOutbound,
+)
+from app.services.knowledge_retrieval import content_hash
+
+LANGUAGES = {"en", "si", "ta", "si-Latn", "si-en", "ta-en"}
+HANDOFF_INTENTS = {
+    "price",
+    "availability",
+    "order",
+    "policy",
+    "refund",
+    "complaint",
+    "sensitive",
+    "unsupported",
+}
+TEXT = {
+    "en": {
+        "answer": "Verified source excerpts:",
+        "clarification_required": "Please clarify your question and preferred language.",
+        "human_handoff": "A staff member needs to review this request. I cannot confirm those details.",
+        "insufficient_knowledge": "I do not have verified information to answer that. A staff member needs to confirm it.",
+        "provider_error": "I cannot prepare a reliable response right now. Please ask a staff member.",
+    },
+    "si": {
+        "answer": "තහවුරු කළ මූලාශ්‍රයෙන් උපුටාගත් තොරතුරු:",
+        "clarification_required": "කරුණාකර ඔබේ ප්‍රශ්නය සහ කැමති භාෂාව පැහැදිලි කරන්න.",
+        "human_handoff": "මෙම ඉල්ලීම කාර්ය මණ්ඩලයේ අයෙකු පරීක්ෂා කළ යුතුයි. එම විස්තර මට තහවුරු කළ නොහැක.",
+        "insufficient_knowledge": "මේ සඳහා පිළිතුරු දීමට තහවුරු කළ තොරතුරු මා සතුව නැහැ. කරුණාකර කාර්ය මණ්ඩලයෙන් විමසන්න.",
+        "provider_error": "මේ මොහොතේ විශ්වාසදායක පිළිතුරක් සකස් කළ නොහැක. කරුණාකර කාර්ය මණ්ඩලයෙන් විමසන්න.",
+    },
+    "ta": {
+        "answer": "சரிபார்க்கப்பட்ட ஆதாரத்திலிருந்து மேற்கோள்கள்:",
+        "clarification_required": "உங்கள் கேள்வியையும் விருப்பமான மொழியையும் தெளிவுபடுத்தவும்.",
+        "human_handoff": "இந்தக் கோரிக்கையை பணியாளர் ஒருவர் பரிசீலிக்க வேண்டும். அந்த விவரங்களை என்னால் உறுதிப்படுத்த முடியாது.",
+        "insufficient_knowledge": "இதற்கு பதிலளிக்க சரிபார்க்கப்பட்ட தகவல் என்னிடம் இல்லை. பணியாளரிடம் உறுதிப்படுத்தவும்.",
+        "provider_error": "இப்போது நம்பகமான பதிலைத் தயாரிக்க முடியவில்லை. பணியாளரிடம் கேட்கவும்.",
+    },
+    "si-Latn": {
+        "answer": "Thahawuru kala mulashrayen uputagath thorathuru:",
+        "clarification_required": "Karunakara obe prashnaya saha kamathi bhashawa pahadili karanna.",
+        "human_handoff": "Me illima karya mandalaye keneku pariksha kala yuthuyi. E thorathuru mata thahawuru kala noheka.",
+        "insufficient_knowledge": "Me sandaha thahawuru kala thorathuru ma sathuwa nehe. Karunakara karya mandalayen vimasanna.",
+        "provider_error": "Dan vishwasaniya pilithurak sakas kala noheka. Karunakara karya mandalayen vimasanna.",
+    },
+}
+
+
+def fallback(outcome, language):
+    language = language if language in LANGUAGES else "en"
+    base = {"si-en": "si", "ta-en": "ta"}.get(language, language)
+    response = TEXT[base][outcome]
+    if language in {"si-en", "ta-en"}:
+        response += "\n" + TEXT["en"][outcome]
+    return {
+        "outcome": outcome,
+        "language": language,
+        "response": response,
+        "citations": [],
+        "requires_review": True,
+    }
+
+
+def build_context(session, source):
+    # No internal notes, cross-conversation history, or unsent outbox text.
+    sent = exists(
+        select(WhatsAppOutbound.id).where(
+            WhatsAppOutbound.message_id == Message.id,
+            WhatsAppOutbound.state.in_(["sent", "delivered", "read"]),
+        )
+    )
+    rows = session.scalars(
+        select(Message)
+        .where(
+            Message.conversation_id == source.conversation_id,
+            or_(
+                Message.created_at < source.created_at,
+                and_(Message.created_at == source.created_at, Message.id < source.id),
+            ),
+            or_(
+                Message.direction == "inbound",
+                and_(Message.direction == "outbound", sent),
+            ),
+        )
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(7)
+    ).all()
+    context = [
+        ContextMessage(
+            "user" if item.direction == "inbound" else "assistant", item.body[:1000]
+        )
+        for item in reversed(rows)
+    ]
+    context.append(ContextMessage("user", source.body))
+    return context
+
+
+def validated_answer(draft, language, sources):
+    draft = Draft.model_validate(draft)
+    if draft.language != language:
+        raise AIProviderError("invalid_response")
+    if draft.outcome != "answer":
+        return fallback(draft.outcome, language)
+    available = {source.chunk_id: source for source in sources}
+    if not draft.citations or draft.answer_text != "\n\n".join(
+        c.quote for c in draft.citations
+    ):
+        raise AIProviderError("ungrounded_response")
+    citations = []
+    for citation in draft.citations:
+        source = available.get(citation.chunk_id)
+        if (
+            not source
+            or source.document_id != citation.document_id
+            or citation.quote not in source.content
+        ):
+            raise AIProviderError("ungrounded_response")
+        citations.append(
+            {
+                **citation.model_dump(),
+                "title": source.title,
+                "score": source.score,
+                "content_hash": source.content_hash,
+            }
+        )
+    result = fallback("answer", language)
+    result["response"] += "\n\n" + draft.answer_text
+    result["citations"] = citations
+    return result
+
+
+def revalidate_sources(session, result):
+    for citation in result["citations"]:
+        # Runtime is read-only on knowledge. Recheck current approval/content;
+        # drafts remain review-required and are not authorization to send later.
+        document = session.get(
+            KnowledgeDocument,
+            UUID(citation["document_id"]),
+        )
+        chunk = session.get(KnowledgeChunk, UUID(citation["chunk_id"]))
+        if (
+            not document
+            or not chunk
+            or chunk.document_id != document.id
+            or document.status != "approved"
+            or not document.approved_by
+            or not document.approved_at
+            or content_hash(chunk.content) != citation["content_hash"]
+            or citation["quote"] not in chunk.content
+        ):
+            return False
+        if document.storage_id:
+            storage = session.get(StorageObject, document.storage_id)
+            if not storage or storage.deleted_at:
+                return False
+    return True
+
+
+def view(job):
+    return {
+        "id": str(job.id),
+        "status": job.status,
+        "result": job.result,
+        "error_code": job.error_code,
+    }
+
+
+def process_message(engine, message_id, provider, retriever):
+    """No automatic retry of an existing/stale job; no automatic customer-facing action."""
+    with Session(engine) as session, session.begin():
+        source = session.get(Message, message_id, with_for_update=True)
+        if source is None or source.direction != "inbound":
+            raise ValueError("Existing inbound message required")
+        existing = session.scalar(
+            select(AIProcessing).where(AIProcessing.source_message_id == message_id)
+        )
+        if existing:
+            if existing.status == "running" and existing.created_at < session.scalar(
+                select(func.now())
+            ) - timedelta(minutes=15):
+                existing.status, existing.outcome, existing.error_code = (
+                    "uncertain",
+                    "provider_error",
+                    "interrupted",
+                )
+                existing.result = fallback("provider_error", "en")
+                existing.finished_at = session.scalar(select(func.now()))
+            return view(existing)
+        preferred = source.conversation.identity.customer.preferred_language
+        context = build_context(session, source) if len(source.body) <= 4000 else []
+        job = AIProcessing(
+            source_message_id=source.id,
+            is_test_data=source.is_test_data,
+            source_hash=content_hash(source.body),
+            status="running",
+            provider=provider.name,
+            model=provider.model,
+        )
+        session.add(job)
+        session.flush()
+        identifier, source_hash = job.id, job.source_hash
+    # Durable claim precedes all external calls. No DB transaction spans provider I/O.
+    language = preferred if preferred in LANGUAGES else "en"
+    usage, error_code = {}, None
+    try:
+        if not context:
+            result = fallback("clarification_required", language)
+        else:
+            analysis = provider.analyze(context, preferred)
+            understanding = Understanding.model_validate(analysis.value)
+            usage["analysis"] = asdict(analysis.usage)
+            language = (
+                understanding.explicit_language
+                if understanding.explicit_language in LANGUAGES
+                else preferred
+                if preferred in LANGUAGES
+                else understanding.language
+                if understanding.language in LANGUAGES
+                else "en"
+            )
+            if understanding.confidence < 0.7 or understanding.language == "unknown":
+                result = fallback("clarification_required", language)
+            elif understanding.intent in HANDOFF_INTENTS:
+                result = fallback("human_handoff", language)
+            else:
+                retrieved = retriever.search(context[-1].text)
+                usage["embedding"] = asdict(retrieved.usage)
+                if not retrieved.sources:
+                    result = fallback("insufficient_knowledge", language)
+                else:
+                    composed = provider.compose(context, language, retrieved.sources)
+                    usage["generation"] = asdict(composed.usage)
+                    result = validated_answer(
+                        composed.value, language, retrieved.sources
+                    )
+    except AIProviderError as exc:
+        codes = {
+            "configuration",
+            "authentication",
+            "rate_limited",
+            "unavailable",
+            "request_rejected",
+            "invalid_response",
+            "timeout",
+            "transport",
+            "incomplete_response",
+            "refusal",
+            "embedding_input_limit",
+            "invalid_embedding",
+            "ungrounded_response",
+        }
+        error_code = exc.code if exc.code in codes else "provider_failure"
+        result = fallback("provider_error", language)
+    except (ValidationError, ValueError, TypeError):
+        error_code, result = "invalid_response", fallback("provider_error", language)
+    with Session(engine) as session, session.begin():
+        current = session.get(Message, message_id, with_for_update={"read": True})
+        job = session.get(AIProcessing, identifier, with_for_update=True)
+        if job.status != "running":
+            return view(job)  # Another operator already quarantined this expired claim.
+        if current is None or content_hash(current.body) != source_hash:
+            error_code, result = "source_changed", fallback("provider_error", language)
+        elif not revalidate_sources(session, result):
+            result = fallback("insufficient_knowledge", language)
+        job.result, job.outcome, job.usage, job.error_code = (
+            result,
+            result["outcome"],
+            usage,
+            error_code,
+        )
+        job.status = "failed" if result["outcome"] == "provider_error" else "completed"
+        job.finished_at = session.scalar(select(func.now()))
+        return view(job)
