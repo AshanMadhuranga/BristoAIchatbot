@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -22,6 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
+from app.models.vector import Vector
 
 
 def status_type(name: str, *values: str) -> Enum:
@@ -222,6 +224,9 @@ class KnowledgeChunk(Record, Base):
     )
     position: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector())
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_hash: Mapped[str | None] = mapped_column(String(64))
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")
 
 
@@ -383,3 +388,34 @@ class WhatsAppReceipt(Record, Base):
     status: Mapped[str] = mapped_column(String(64))
     provider_timestamp: Mapped[str] = mapped_column(String(20))
     callback_id: Mapped[str | None] = mapped_column(String(128))
+
+
+class AIProcessing(Record, Base):
+    """One reviewed-draft processing record per inbound message, never an outbox job."""
+
+    __tablename__ = "ai_processing"
+    source_message_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("messages.id"), unique=True
+    )
+    status: Mapped[str] = mapped_column(
+        status_type(
+            "ai_processing_status", "running", "completed", "failed", "uncertain"
+        )
+    )
+    outcome: Mapped[str | None] = mapped_column(
+        status_type(
+            "ai_outcome",
+            "answer",
+            "clarification_required",
+            "human_handoff",
+            "insufficient_knowledge",
+            "provider_error",
+        )
+    )
+    result: Mapped[dict | None] = mapped_column(JSON)
+    usage: Mapped[dict | None] = mapped_column(JSON)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    provider: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(128))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
