@@ -20,8 +20,9 @@ WRITE_TABLES = (
     "storage_objects",
     "whatsapp_outbound",
     "whatsapp_receipts",
+    "ai_processing",
 )
-READ_TABLES = ("products", "support_tickets", "knowledge_documents")
+READ_TABLES = ("products", "support_tickets", "knowledge_documents", "knowledge_chunks")
 
 
 def grant_runtime(connection, schema="public"):

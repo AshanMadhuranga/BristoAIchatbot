@@ -20,6 +20,14 @@ class Settings(BaseSettings):
     meta_graph_api_version: str | None = Field(default=None, pattern=r"^v[0-9]+\.0$")
     whatsapp_outbound_enabled: bool = False
     whatsapp_test_recipients: list[str] = []
+    ai_provider: str = "mock"
+    ai_openai_enabled: bool = False
+    openai_api_key: SecretStr | None = None
+    openai_model: str | None = None
+    openai_embedding_model: str | None = None
+    ai_timeout_seconds: float = Field(default=20, ge=1, le=60)
+    ai_max_attempts: int = Field(default=2, ge=1, le=3)
+    ai_max_output_tokens: int = Field(default=1500, ge=256, le=4096)
     cors_origins: list[str] = ["http://localhost:5173"]
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
