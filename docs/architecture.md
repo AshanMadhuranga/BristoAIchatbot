@@ -1,5 +1,8 @@
 # Architecture - Phase 2
 
+The draft-only AI provider, retrieval and processing foundation is documented in
+[Phase 4A](phase4a.md). It does not trigger outbound messaging.
+
 Current messaging and runtime-role architecture is documented in
 [Phase 3B](phase3b.md). The Phase 2 diagram below remains a foundation reference.
 
