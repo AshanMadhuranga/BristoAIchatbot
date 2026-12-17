@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     whatsapp_test_recipients: list[str] = []
     ai_provider: str = "mock"
     ai_openai_enabled: bool = False
+    ai_openai_synthetic_trial: bool = False
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
     openai_embedding_model: str | None = None
