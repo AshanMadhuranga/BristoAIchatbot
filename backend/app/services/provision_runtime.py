@@ -34,13 +34,18 @@ def grant_runtime(connection, schema="public"):
             sql.Identifier(schema), sql.Identifier(ROLE)
         )
     )
-    for table in (*WRITE_TABLES, *READ_TABLES, "audit_logs"):
+    for table in (*WRITE_TABLES, *READ_TABLES, "audit_logs", "integration_jobs"):
         exists = connection.execute(
             "SELECT to_regclass(%s)", (f"{schema}.{table}",)
         ).fetchone()[0]
         if not exists:
             continue
         rights = "SELECT, INSERT, UPDATE" if table in WRITE_TABLES else "SELECT"
+        if table == "integration_jobs":
+            from app.services.ai_queue_security import secure_queue
+
+            secure_queue(connection, schema)
+            continue
         if table == "audit_logs":
             rights = "INSERT"
         connection.execute(
