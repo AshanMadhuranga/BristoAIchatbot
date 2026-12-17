@@ -330,6 +330,7 @@ class IntegrationJob(Record, Base):
     __tablename__ = "integration_jobs"
     idempotency_key: Mapped[str] = mapped_column(String(255), unique=True)
     integration: Mapped[str] = mapped_column(String(50))
+    failure_reason: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(
         status_type("job_status", "pending", "running", "succeeded", "failed"),
         default="pending",
