@@ -112,7 +112,8 @@ def test_relationships_and_message_persistence(session):
     )
     session.flush()
     session.expire_all()
-    assert customer.identities[0].conversations[0].messages[0].body == "FICTIONAL TEST"
+    stored = customer.identities[0].conversations[0].messages[0]
+    assert stored.body == "FICTIONAL TEST" and stored.provider_timestamp is None
     assert conversation.identity.customer.id == customer.id
 
 
