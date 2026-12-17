@@ -159,6 +159,10 @@ def test_multilingual_provider_analysis_and_safe_no_knowledge(
     assert ai.calls[0][1][-1].text == body
     assert len(ai.calls) == 1
     with Session(runtime) as session:
+        job = session.scalars(select(AIProcessing)).one()
+        assert job.understanding == {"schema_version": 1, **ai.understanding.model_dump()}
+        assert job.outcome == "insufficient_knowledge"
+        assert (job.provider, job.model) == (ai.name, ai.model)
         assert session.scalar(select(func.count()).select_from(WhatsAppOutbound)) == 0
         assert session.scalar(select(func.count()).select_from(Message)) == 1
 
@@ -326,6 +330,7 @@ def test_database_failure_does_not_fake_completion(databases, fail_commit):
             assert job is None and not ai.calls
         else:
             assert job.status == "running" and job.result is None
+            assert job.understanding is None
             job.created_at = session.scalar(select(func.now())) - timedelta(minutes=16)
     if fail_commit == 2:
         result = process_message(runtime, message, ai, EmptyRetriever())
