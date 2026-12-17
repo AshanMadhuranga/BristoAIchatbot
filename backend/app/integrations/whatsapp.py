@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -32,7 +33,7 @@ class Incoming(WireModel):
     id: MessageId
     sender: Identifier = Field(alias="from")
     type: str = Field(min_length=1, max_length=64, pattern=r"^[a-z_]+$")
-    timestamp: str = Field(pattern=r"^[0-9]{1,20}$")
+    timestamp: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
     text: Text | None = None
 
     @model_validator(mode="after")
@@ -82,6 +83,16 @@ class ReceivedMessage:
     external_id: str
     sender: str
     body: str
+    provider_timestamp: datetime | None = None
+
+
+def inbound_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(seconds=int(value))
+    except OverflowError:
+        raise ValueError("Invalid inbound timestamp") from None
 
 
 @dataclass(frozen=True)
@@ -110,6 +121,7 @@ def parse_payload(
                         account_id=phone_number_id,
                         external_id=message.id,
                         sender=message.sender,
+                        provider_timestamp=inbound_time(message.timestamp),
                         body=message.text.body
                         if message.type == "text"
                         else f"[Unsupported WhatsApp message: {message.type}]",
