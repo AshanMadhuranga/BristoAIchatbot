@@ -40,9 +40,28 @@ and citations empty. Never claim staff were contacted or an action was executed.
 class OpenAIHTTP:
     def __init__(self, settings: Settings, transport=None, sleeper=time.sleep):
         self.settings, self.transport, self.sleeper = settings, transport, sleeper
+        self._trial_input = None
+        self._trial_used = False
 
     def post(self, path, payload):
         settings = self.settings
+        if settings.ai_openai_synthetic_trial:
+            if (
+                settings.app_env != "development"
+                or settings.ai_provider != "openai"
+                or settings.whatsapp_outbound_enabled
+                or settings.ai_max_attempts != 1
+                or self._trial_used
+                or self._trial_input is None
+                or path != "responses"
+                or payload.get("input") != self._trial_input
+                or payload.get("instructions") != ANALYZE
+                or payload.get("text", {}).get("format", {}).get("schema")
+                != Understanding.model_json_schema()
+            ):
+                raise AIProviderError("configuration")
+            # Consume before attempting HTTP, including ambiguous failures.
+            self._trial_used = True
         key = settings.openai_api_key
         if not settings.ai_openai_enabled or not key or not key.get_secret_value():
             raise AIProviderError("configuration")
