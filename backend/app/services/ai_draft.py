@@ -9,6 +9,7 @@ from app.integrations.ai import MockAIProvider
 from app.integrations.openai_ai import OpenAIEmbeddingProvider, OpenAIProvider
 from app.services.ai_orchestration import process_message
 from app.services.knowledge_retrieval import EmptyRetriever, PgvectorRetriever
+from app.services.openai_trial import run_trial
 
 
 def main():
@@ -16,6 +17,10 @@ def main():
     parser.add_argument("message_id", type=UUID)
     args = parser.parse_args()
     settings, engine = get_settings(), get_engine()
+    if settings.ai_openai_synthetic_trial:
+        result = run_trial(engine, args.message_id, settings)
+        print("AI draft record:", result["id"], "status:", result["status"])
+        return
     if settings.ai_provider == "mock":
         provider, retriever = MockAIProvider(), EmptyRetriever()
     elif settings.ai_provider == "openai" and settings.ai_openai_enabled:
