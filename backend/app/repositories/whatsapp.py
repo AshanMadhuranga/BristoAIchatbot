@@ -23,7 +23,7 @@ def lock_accounts(session: Session, accounts: set[str]) -> None:
         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
-def persist_message(session: Session, incoming: ReceivedMessage) -> None:
+def persist_message(session: Session, incoming: ReceivedMessage) -> Message | None:
     scope = "whatsapp:" + incoming.account_id
     if (
         session.scalar(
@@ -65,14 +65,14 @@ def persist_message(session: Session, incoming: ReceivedMessage) -> None:
         conversation = Conversation(identity_id=identity.id, status="open")
         session.add(conversation)
         session.flush()
-    session.add(
-        Message(
-            conversation_id=conversation.id,
-            provider_scope=scope,
-            external_id=incoming.external_id,
-            direction="inbound",
-            body=incoming.body,
-            provider_timestamp=incoming.provider_timestamp,
-        )
+    message = Message(
+        conversation_id=conversation.id,
+        provider_scope=scope,
+        external_id=incoming.external_id,
+        direction="inbound",
+        body=incoming.body,
+        provider_timestamp=incoming.provider_timestamp,
     )
+    session.add(message)
     session.flush()
+    return message
