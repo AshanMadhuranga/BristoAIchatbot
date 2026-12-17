@@ -7,10 +7,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_engine
 from app.integrations.whatsapp import ReceivedMessage, ReceivedStatus
 from app.models.domain import WhatsAppReceipt
 from app.repositories.whatsapp import lock_accounts, persist_message
+from app.services.ai_queue import schedule
 from app.services.whatsapp_outbound import apply_receipt
 
 
@@ -21,7 +23,9 @@ def process_messages(messages: list[ReceivedMessage | ReceivedStatus]) -> None:
         lock_accounts(session, {message.account_id for message in messages})
         for message in messages:
             if isinstance(message, ReceivedMessage):
-                persist_message(session, message)
+                stored = persist_message(session, message)
+                if stored is not None and get_settings().ai_scheduling_enabled:
+                    schedule(session, stored)
                 continue
             callback = None
             if message.callback_id:
