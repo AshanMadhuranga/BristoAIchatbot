@@ -181,28 +181,34 @@ def view(job):
     }
 
 
+def quarantine_expired(processing, now):
+    if processing.status == "running" and processing.created_at < now - timedelta(
+        minutes=15
+    ):
+        processing.status = "uncertain"
+        processing.outcome = "provider_error"
+        processing.error_code = "interrupted"
+        processing.result = fallback("provider_error", "en")
+        processing.finished_at = now
+
+
+class InvalidInboundSource(ValueError):
+    pass
+
+
 def process_message(engine, message_id, provider, retriever, *, before_claim=None):
     """No automatic retry of an existing/stale job; no automatic customer-facing action."""
     with Session(engine) as session, session.begin():
         source = session.get(Message, message_id, with_for_update=True)
         if source is None or source.direction != "inbound":
-            raise ValueError("Existing inbound message required")
+            raise InvalidInboundSource("Existing inbound message required")
         if before_claim is not None:
             before_claim(session, source)
         existing = session.scalar(
             select(AIProcessing).where(AIProcessing.source_message_id == message_id)
         )
         if existing:
-            if existing.status == "running" and existing.created_at < session.scalar(
-                select(func.now())
-            ) - timedelta(minutes=15):
-                existing.status, existing.outcome, existing.error_code = (
-                    "uncertain",
-                    "provider_error",
-                    "interrupted",
-                )
-                existing.result = fallback("provider_error", "en")
-                existing.finished_at = session.scalar(select(func.now()))
+            quarantine_expired(existing, session.scalar(select(func.now())))
             return view(existing)
         preferred = source.conversation.identity.customer.preferred_language
         context = build_context(session, source) if len(source.body) <= 4000 else []
