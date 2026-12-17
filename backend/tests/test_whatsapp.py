@@ -149,7 +149,12 @@ def test_invalid_signature(client, monkeypatch, signature):
 def test_text_duplicate_and_reuse(client, database):
     data = payload()
     assert signed(client, data).status_code == 200
+    data["entry"][0]["changes"][0]["value"]["messages"][0]["timestamp"] = "1"
     assert signed(client, data).status_code == 200
+    with Session(database) as session:
+        stored = session.scalars(select(Message)).one()
+        assert stored.provider_timestamp.isoformat().startswith("2023-11-14T22:13:20")
+        assert stored.created_at > stored.provider_timestamp
     assert counts(database) == [1, 1, 1, 1]
     data["entry"][0]["changes"][0]["value"]["messages"][0]["id"] = "wamid.fictional.2"
     assert signed(client, data).status_code == 200
@@ -287,3 +292,22 @@ def test_verification_query_removed_before_response_logging():
         assert scope["query_string"] == b""  # Server sees no query when it logs.
 
     asyncio.run(WebhookQueryPrivacy(inner)(scope, None, output))
+
+
+@pytest.mark.parametrize(
+    "stamp,expected", [(None, 200), ("invalid", 400), ("9" * 20, 400)]
+)
+def test_missing_or_invalid_inbound_timestamp(client, database, stamp, expected):
+    data = payload()
+    message = data["entry"][0]["changes"][0]["value"]["messages"][0]
+    if stamp is None:
+        del message["timestamp"]
+    else:
+        message["timestamp"] = stamp
+    assert signed(client, data).status_code == expected
+    with Session(database) as session:
+        rows = session.scalars(select(Message)).all()
+        if expected == 200:
+            assert len(rows) == 1 and rows[0].provider_timestamp is None
+        else:
+            assert rows == []
