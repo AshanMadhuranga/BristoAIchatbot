@@ -72,6 +72,7 @@ def persist_message(session: Session, incoming: ReceivedMessage) -> None:
             external_id=incoming.external_id,
             direction="inbound",
             body=incoming.body,
+            provider_timestamp=incoming.provider_timestamp,
         )
     )
     session.flush()
