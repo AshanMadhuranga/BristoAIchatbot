@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     meta_graph_api_version: str | None = Field(default=None, pattern=r"^v[0-9]+\.0$")
     whatsapp_outbound_enabled: bool = False
     whatsapp_test_recipients: list[str] = []
+    ai_scheduling_enabled: bool = False
     ai_provider: str = "mock"
     ai_openai_enabled: bool = False
     ai_openai_synthetic_trial: bool = False
