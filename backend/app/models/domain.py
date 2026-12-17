@@ -128,6 +128,7 @@ class Message(Record, Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("conversations.id"), index=True
     )
+    provider_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_scope: Mapped[str | None] = mapped_column(String(255))
     external_id: Mapped[str | None] = mapped_column(String(255))
     direction: Mapped[str] = mapped_column(
@@ -413,6 +414,7 @@ class AIProcessing(Record, Base):
         )
     )
     result: Mapped[dict | None] = mapped_column(JSON)
+    understanding: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     usage: Mapped[dict | None] = mapped_column(JSON)
     source_hash: Mapped[str] = mapped_column(String(64))
     provider: Mapped[str] = mapped_column(String(64))
