@@ -219,6 +219,7 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         identifier, source_hash = job.id, job.source_hash
     # Durable claim precedes all external calls. No DB transaction spans provider I/O.
     language = preferred if preferred in LANGUAGES else "en"
+    decision_metadata = None
     usage, error_code = {}, None
     try:
         if not context:
@@ -226,6 +227,7 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         else:
             analysis = provider.analyze(context, preferred)
             understanding = Understanding.model_validate(analysis.value)
+            decision_metadata = {"schema_version": 1, **understanding.model_dump()}
             usage["analysis"] = asdict(analysis.usage)
             language = (
                 understanding.explicit_language
@@ -280,6 +282,7 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
             error_code, result = "source_changed", fallback("provider_error", language)
         elif not revalidate_sources(session, result):
             result = fallback("insufficient_knowledge", language)
+        job.understanding = decision_metadata
         job.result, job.outcome, job.usage, job.error_code = (
             result,
             result["outcome"],
