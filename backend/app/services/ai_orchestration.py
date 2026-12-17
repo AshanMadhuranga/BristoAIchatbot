@@ -181,12 +181,14 @@ def view(job):
     }
 
 
-def process_message(engine, message_id, provider, retriever):
+def process_message(engine, message_id, provider, retriever, *, before_claim=None):
     """No automatic retry of an existing/stale job; no automatic customer-facing action."""
     with Session(engine) as session, session.begin():
         source = session.get(Message, message_id, with_for_update=True)
         if source is None or source.direction != "inbound":
             raise ValueError("Existing inbound message required")
+        if before_claim is not None:
+            before_claim(session, source)
         existing = session.scalar(
             select(AIProcessing).where(AIProcessing.source_message_id == message_id)
         )
