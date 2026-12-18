@@ -60,12 +60,15 @@ def persist_message(session: Session, incoming: ReceivedMessage) -> Message | No
         .where(Conversation.identity_id == identity.id, Conversation.status == "open")
         .order_by(Conversation.created_at, Conversation.id)
         .limit(1)
+        .with_for_update()
     )
     if conversation is None:
         conversation = Conversation(identity_id=identity.id, status="open")
         session.add(conversation)
         session.flush()
+    conversation.inbound_count += 1
     message = Message(
+        acceptance_sequence=conversation.inbound_count,
         conversation_id=conversation.id,
         provider_scope=scope,
         external_id=incoming.external_id,
