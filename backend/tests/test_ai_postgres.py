@@ -340,7 +340,11 @@ def test_database_failure_does_not_fake_completion(databases, fail_commit):
 
 
 def knowledge(
-    admin, content="FICTIONAL TEST: The sample is blue.", status="approved", vector=None
+    admin,
+    content="FICTIONAL TEST: The sample is blue.",
+    status="approved",
+    vector=None,
+    language="en",
 ):
     with Session(admin) as session, session.begin():
         staff = StaffUser(
@@ -363,8 +367,30 @@ def knowledge(
         )
         session.add(doc)
         session.flush()
-        chunk = KnowledgeChunk(
-            document_id=doc.id, position=0, content=content, is_test_data=True
+        from app.services.knowledge_lifecycle import (
+            create_revision,
+            transition_revision,
+        )
+
+        revision = create_revision(
+            session,
+            doc.id,
+            staff.id,
+            contents=[content],
+            kind="warranty",
+            market="fictional",
+            language=language,
+            valid_from=datetime.now(UTC) - timedelta(days=1),
+            provenance="fictional fixture",
+            reason="fictional",
+        )
+        if status == "approved":
+            transition_revision(
+                session, revision.id, staff.id, "in_review", "fictional"
+            )
+            transition_revision(session, revision.id, staff.id, "approved", "fictional")
+        chunk = session.scalar(
+            select(KnowledgeChunk).where(KnowledgeChunk.revision_id == revision.id)
         )
         if vector:
             chunk.embedding, chunk.embedding_model, chunk.embedding_hash = (
@@ -372,8 +398,11 @@ def knowledge(
                 "fixture-embedding-v1",
                 content_hash(content),
             )
-        session.add(chunk)
-        session.flush()
+            session.flush()
+            if status == "approved":
+                transition_revision(
+                    session, revision.id, staff.id, "published", "fictional"
+                )
         return doc.id, chunk.id
 
 
@@ -404,6 +433,16 @@ def test_semantic_retrieval_indexing_and_grounded_answer(databases):
     doc, _ = knowledge(admin, body)
     embedder = MockEmbeddingProvider({body: unit_vector(), "question": unit_vector()})
     assert index_document(admin, doc, embedder) == 1
+    from app.models.domain import KnowledgeRevision
+    from app.services.knowledge_lifecycle import transition_revision
+
+    with Session(admin) as session, session.begin():
+        revision = session.scalar(
+            select(KnowledgeRevision).where(KnowledgeRevision.document_id == doc)
+        )
+        transition_revision(
+            session, revision.id, revision.approved_by, "published", "fictional"
+        )
     knowledge(admin, "FICTIONAL irrelevant red sample.", vector=unit_vector(1))
     knowledge(
         admin, "FICTIONAL unapproved sample.", status="draft", vector=unit_vector()
@@ -427,9 +466,9 @@ def test_semantic_retrieval_indexing_and_grounded_answer(databases):
 )
 def test_native_language_grounded_drafts(databases, language, body):
     runtime, admin = databases
-    knowledge(admin, body, vector=unit_vector())
+    knowledge(admin, body, vector=unit_vector(), language=language)
     retriever = PgvectorRetriever(
-        runtime, MockEmbeddingProvider({"question": unit_vector()})
+        runtime, MockEmbeddingProvider({"question": unit_vector()}), language=language
     )
     source = retriever.search("question").sources[0]
     result = process_message(
@@ -450,7 +489,7 @@ def test_missing_or_stale_knowledge_is_not_returned(databases):
     assert not retriever.search("question").sources
     _, chunk_id = knowledge(admin, vector=unit_vector())
     with Session(admin) as session, session.begin():
-        session.get(KnowledgeChunk, chunk_id).content = "Changed after embedding"
+        session.get(KnowledgeChunk, chunk_id).embedding_hash = "stale"
     assert not retriever.search("question").sources
 
 
