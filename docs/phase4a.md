@@ -1,3 +1,5 @@
+Current knowledge publication and retrieval behavior is documented in [Milestone 4.2](knowledge-lifecycle.md). Legacy document approval alone no longer enables retrieval. Earlier validation records below describe their original revision.
+
 # Phase 4A — multilingual AI foundation
 
 Date: 2026-12-13. Work remains on the existing `feature/multilingual-ai-foundation`
