@@ -103,6 +103,9 @@ class CustomerChannelIdentity(Record, Base):
 
 class Conversation(Record, Base):
     __tablename__ = "conversations"
+    inbound_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    ownership_generation: Mapped[int] = mapped_column(Integer, server_default="0")
+    staff_owned: Mapped[bool] = mapped_column(Boolean, server_default="false")
     identity_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("customer_channel_identities.id"), index=True
     )
@@ -118,6 +121,9 @@ class Conversation(Record, Base):
 class Message(Record, Base):
     __tablename__ = "messages"
     __table_args__ = (
+        UniqueConstraint(
+            "conversation_id", "acceptance_sequence", name="uq_message_acceptance"
+        ),
         UniqueConstraint("provider_scope", "external_id"),
         CheckConstraint(
             "(external_id IS NULL) OR (provider_scope IS NOT NULL)",
@@ -128,6 +134,7 @@ class Message(Record, Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("conversations.id"), index=True
     )
+    acceptance_sequence: Mapped[int | None] = mapped_column(Integer)
     provider_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_scope: Mapped[str | None] = mapped_column(String(255))
     external_id: Mapped[str | None] = mapped_column(String(255))
@@ -396,6 +403,7 @@ class AIProcessing(Record, Base):
     """One reviewed-draft processing record per inbound message, never an outbox job."""
 
     __tablename__ = "ai_processing"
+    ownership_generation: Mapped[int | None] = mapped_column(Integer)
     source_message_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("messages.id"), unique=True
     )
