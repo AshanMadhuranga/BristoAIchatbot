@@ -230,6 +230,10 @@ class KnowledgeChunk(Record, Base):
     document_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("knowledge_documents.id"), index=True
     )
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("knowledge_revisions.id", name="fk_knowledge_chunks_revision_id"),
+        index=True,
+    )
     position: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float] | None] = mapped_column(Vector())
@@ -430,3 +434,66 @@ class AIProcessing(Record, Base):
     model: Mapped[str] = mapped_column(String(128))
     error_code: Mapped[str | None] = mapped_column(String(64))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class KnowledgeRevision(Record, Base):
+    __tablename__ = "knowledge_revisions"
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_documents.id"), index=True
+    )
+    manifest: Mapped[dict] = mapped_column(JSON)
+    manifest_hash: Mapped[str] = mapped_column(String(64))
+    approved_hash: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(
+        status_type(
+            "revision_status",
+            "draft",
+            "in_review",
+            "approved",
+            "published",
+            "superseded",
+            "retired",
+        ),
+        default="draft",
+    )
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff_users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    valid_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("products.id"))
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("product_categories.id")
+    )
+    kind: Mapped[str] = mapped_column(String(32))
+    market: Mapped[str] = mapped_column(String(32))
+    language: Mapped[str] = mapped_column(String(20))
+    __table_args__ = (
+        CheckConstraint(
+            "valid_until IS NULL OR valid_until > valid_from", name="revision_dates"
+        ),
+        CheckConstraint(
+            "status NOT IN ('approved','published','superseded') OR (approved_hash = manifest_hash AND approved_hash IS NOT NULL AND approved_by IS NOT NULL AND approved_at IS NOT NULL)",
+            name="revision_approval",
+        ),
+    )
+
+
+class KnowledgePublication(Record, Base):
+    __tablename__ = "knowledge_publications"
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_documents.id"), unique=True
+    )
+    revision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_revisions.id"), unique=True
+    )
+
+
+class KnowledgeReviewEvent(Record, Base):
+    __tablename__ = "knowledge_review_events"
+    revision_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("knowledge_revisions.id"), index=True
+    )
+    actor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staff_users.id"))
+    action: Mapped[str] = mapped_column(String(32))
+    reason: Mapped[str] = mapped_column(String(500))
+    manifest_hash: Mapped[str] = mapped_column(String(64))
