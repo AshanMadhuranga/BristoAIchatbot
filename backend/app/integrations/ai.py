@@ -79,6 +79,8 @@ class Source:
     content: str
     content_hash: str
     score: float
+    revision_id: str | None = None
+    manifest_hash: str | None = None
 
 
 class AIProviderError(Exception):
