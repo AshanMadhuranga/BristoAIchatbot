@@ -14,10 +14,13 @@ from app.models.domain import (
     Conversation,
     KnowledgeChunk,
     KnowledgeDocument,
+    KnowledgePublication,
+    KnowledgeRevision,
     Message,
     StorageObject,
     WhatsAppOutbound,
 )
+from app.services.knowledge_lifecycle import published_now
 from app.services.knowledge_retrieval import content_hash
 
 LANGUAGES = {"en", "si", "ta", "si-Latn", "si-en", "ta-en"}
@@ -180,6 +183,8 @@ def validated_answer(draft, language, sources):
                 "title": source.title,
                 "score": source.score,
                 "content_hash": source.content_hash,
+                "revision_id": source.revision_id,
+                "manifest_hash": source.manifest_hash,
             }
         )
     result = fallback("answer", language)
@@ -196,14 +201,43 @@ def revalidate_sources(session, result):
             KnowledgeDocument,
             UUID(citation["document_id"]),
         )
-        chunk = session.get(KnowledgeChunk, UUID(citation["chunk_id"]))
+        from app.services.knowledge_lifecycle import evidence_lock
+
+        if document:
+            evidence_lock(session, document.id, shared=True)
+        publication = (
+            session.scalar(
+                select(KnowledgePublication).where(
+                    KnowledgePublication.document_id == document.id
+                )
+            )
+            if document
+            else None
+        )
+        chunk = session.get(
+            KnowledgeChunk, UUID(citation["chunk_id"]), populate_existing=True
+        )
+        revision = (
+            session.get(KnowledgeRevision, chunk.revision_id, populate_existing=True)
+            if chunk and chunk.revision_id
+            else None
+        )
+
+        if (
+            not publication
+            or not revision
+            or publication.revision_id != revision.id
+            or revision.status != "published"
+            or citation.get("revision_id") != str(revision.id)
+            or citation.get("manifest_hash") != revision.manifest_hash
+            or not published_now(session, revision.id)
+        ):
+            return False
         if (
             not document
             or not chunk
             or chunk.document_id != document.id
-            or document.status != "approved"
-            or not document.approved_by
-            or not document.approved_at
+            or document.status == "archived"
             or content_hash(chunk.content) != citation["content_hash"]
             or citation["quote"] not in chunk.content
         ):
@@ -245,6 +279,8 @@ def eligible_for_review(session, job):
         and job.ownership_generation == conversation.ownership_generation
         and job.source_hash == content_hash(source.body)
         and current_source(session, conversation, source)
+        and job.result is not None
+        and revalidate_sources(session, job.result)
     )
 
 
