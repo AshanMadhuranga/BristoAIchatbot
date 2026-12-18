@@ -22,11 +22,22 @@ WRITE_TABLES = (
     "whatsapp_receipts",
     "ai_processing",
 )
-READ_TABLES = ("products", "support_tickets", "knowledge_documents", "knowledge_chunks")
+READ_TABLES = (
+    "products",
+    "support_tickets",
+    "knowledge_documents",
+    "knowledge_chunks",
+    "knowledge_revisions",
+    "knowledge_publications",
+    "knowledge_review_events",
+)
 
 
 def grant_runtime(connection, schema="public"):
     """Call after each migration; no blanket rights on future tables."""
+    from app.services.knowledge_security import validate_runtime
+
+    validate_runtime(connection, schema)
     if schema != "public" and not schema.startswith("webhook_test_"):
         raise ValueError("Unexpected schema")
     connection.execute(
@@ -41,6 +52,53 @@ def grant_runtime(connection, schema="public"):
         if not exists:
             continue
         rights = "SELECT, INSERT, UPDATE" if table in WRITE_TABLES else "SELECT"
+        if table == "storage_objects":
+            connection.execute(
+                sql.SQL("REVOKE TRUNCATE ON {}.{} FROM PUBLIC, {}").format(
+                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(ROLE)
+                )
+            )
+        if table in {
+            "knowledge_documents",
+            "knowledge_chunks",
+            "knowledge_revisions",
+            "knowledge_publications",
+            "knowledge_review_events",
+        }:
+            connection.execute(
+                sql.SQL("REVOKE ALL ON {}.{} FROM {}").format(
+                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(ROLE)
+                )
+            )
+        if table in {
+            "knowledge_documents",
+            "knowledge_chunks",
+            "knowledge_revisions",
+            "knowledge_publications",
+            "knowledge_review_events",
+        }:
+            columns = connection.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s",
+                (schema, table),
+            ).fetchall()
+            for (column,) in columns:
+                connection.execute(
+                    sql.SQL(
+                        "REVOKE INSERT ({}), UPDATE ({}), REFERENCES ({}) ON {}.{} FROM PUBLIC, {}"
+                    ).format(
+                        sql.Identifier(column),
+                        sql.Identifier(column),
+                        sql.Identifier(column),
+                        sql.Identifier(schema),
+                        sql.Identifier(table),
+                        sql.Identifier(ROLE),
+                    )
+                )
+            connection.execute(
+                sql.SQL(
+                    "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON {}.{} FROM PUBLIC"
+                ).format(sql.Identifier(schema), sql.Identifier(table))
+            )
         if table == "integration_jobs":
             from app.services.ai_queue_security import secure_queue
 
