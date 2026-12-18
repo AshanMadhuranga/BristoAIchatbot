@@ -5,12 +5,13 @@ from datetime import timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import and_, exists, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, or_, select, tuple_
+from sqlalchemy.orm import Session, aliased
 
 from app.integrations.ai import AIProviderError, ContextMessage, Draft, Understanding
 from app.models.domain import (
     AIProcessing,
+    Conversation,
     KnowledgeChunk,
     KnowledgeDocument,
     Message,
@@ -77,6 +78,47 @@ def fallback(outcome, language):
     }
 
 
+def ordering(message=Message):
+    return (
+        case(
+            (
+                message.provider_timestamp <= message.created_at + timedelta(minutes=5),
+                message.provider_timestamp,
+            ),
+            else_=message.created_at,
+        ),
+        func.coalesce(message.acceptance_sequence, 0),
+        message.id,
+    )
+
+
+def lock_conversation(session, conversation_id):
+    return session.get(
+        Conversation, conversation_id, with_for_update=True, populate_existing=True
+    )
+
+
+def set_staff_owned(session, conversation_id, owned: bool):
+    conversation = lock_conversation(session, conversation_id)
+    if conversation.staff_owned != owned:
+        conversation.staff_owned = owned
+        conversation.ownership_generation += 1
+
+
+def current_source(session, conversation, source):
+    if conversation.staff_owned or conversation.status != "open":
+        return False
+    newest = session.scalar(
+        select(Message.id)
+        .where(
+            Message.conversation_id == conversation.id, Message.direction == "inbound"
+        )
+        .order_by(*(field.desc() for field in ordering()))
+        .limit(1)
+    )
+    return newest == source.id
+
+
 def build_context(session, source):
     # No internal notes, cross-conversation history, or unsent outbox text.
     sent = exists(
@@ -85,20 +127,21 @@ def build_context(session, source):
             WhatsAppOutbound.state.in_(["sent", "delivered", "read"]),
         )
     )
+    boundary = aliased(Message)
     rows = session.scalars(
         select(Message)
         .where(
             Message.conversation_id == source.conversation_id,
-            or_(
-                Message.created_at < source.created_at,
-                and_(Message.created_at == source.created_at, Message.id < source.id),
-            ),
+            tuple_(*ordering())
+            < select(*ordering(boundary))
+            .where(boundary.id == source.id)
+            .scalar_subquery(),
             or_(
                 Message.direction == "inbound",
                 and_(Message.direction == "outbound", sent),
             ),
         )
-        .order_by(Message.created_at.desc(), Message.id.desc())
+        .order_by(*(field.desc() for field in ordering()))
         .limit(7)
     ).all()
     context = [
@@ -172,8 +215,42 @@ def revalidate_sources(session, result):
     return True
 
 
-def view(job):
+def eligible_for_review(session, job):
+    """Caller owns the decision transaction. Acquire source, conversation, then claim."""
+    source = session.scalar(
+        select(Message)
+        .join(AIProcessing, AIProcessing.source_message_id == Message.id)
+        .where(AIProcessing.id == job.id)
+        .with_for_update(read=True, of=Message)
+        .execution_options(populate_existing=True)
+    )
+    if source is None:
+        return False
+    conversation = lock_conversation(session, source.conversation_id)
+    job = session.get(
+        AIProcessing, job.id, with_for_update={"read": True}, populate_existing=True
+    )
+    return (
+        job is not None
+        and job.source_message_id == source.id
+        and job.status == "completed"
+        and job.error_code is None
+        and job.outcome
+        in {
+            "answer",
+            "clarification_required",
+            "insufficient_knowledge",
+            "human_handoff",
+        }
+        and job.ownership_generation == conversation.ownership_generation
+        and job.source_hash == content_hash(source.body)
+        and current_source(session, conversation, source)
+    )
+
+
+def view(session, job):
     return {
+        "eligible_for_review": eligible_for_review(session, job),
         "id": str(job.id),
         "status": job.status,
         "result": job.result,
@@ -204,15 +281,17 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
             raise InvalidInboundSource("Existing inbound message required")
         if before_claim is not None:
             before_claim(session, source)
+        conversation = lock_conversation(session, source.conversation_id)
         existing = session.scalar(
             select(AIProcessing).where(AIProcessing.source_message_id == message_id)
         )
         if existing:
             quarantine_expired(existing, session.scalar(select(func.now())))
-            return view(existing)
+            return view(session, existing)
         preferred = source.conversation.identity.customer.preferred_language
         context = build_context(session, source) if len(source.body) <= 4000 else []
         job = AIProcessing(
+            ownership_generation=conversation.ownership_generation,
             source_message_id=source.id,
             is_test_data=source.is_test_data,
             source_hash=content_hash(source.body),
@@ -222,6 +301,12 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         )
         session.add(job)
         session.flush()
+        if not current_source(session, conversation, source):
+            job.status = "completed"
+            job.error_code = "superseded"
+            # No provider decision was made; preserve the supersession reason alone.
+            job.finished_at = session.scalar(select(func.now()))
+            return view(session, job)
         identifier, source_hash = job.id, job.source_hash
     # Durable claim precedes all external calls. No DB transaction spans provider I/O.
     language = preferred if preferred in LANGUAGES else "en"
@@ -281,11 +366,19 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         error_code, result = "invalid_response", fallback("provider_error", language)
     with Session(engine) as session, session.begin():
         current = session.get(Message, message_id, with_for_update={"read": True})
+        conversation = lock_conversation(session, current.conversation_id)
         job = session.get(AIProcessing, identifier, with_for_update=True)
         if job.status != "running":
-            return view(job)  # Another operator already quarantined this expired claim.
+            return view(
+                session, job
+            )  # Another operator already quarantined this expired claim.
         if current is None or content_hash(current.body) != source_hash:
             error_code, result = "source_changed", fallback("provider_error", language)
+        elif (
+            job.ownership_generation != conversation.ownership_generation
+            or not current_source(session, conversation, current)
+        ):
+            error_code = "superseded"
         elif not revalidate_sources(session, result):
             result = fallback("insufficient_knowledge", language)
         job.understanding = decision_metadata
@@ -297,4 +390,4 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         )
         job.status = "failed" if result["outcome"] == "provider_error" else "completed"
         job.finished_at = session.scalar(select(func.now()))
-        return view(job)
+        return view(session, job)
