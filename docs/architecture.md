@@ -1,3 +1,5 @@
+Current knowledge publication and retrieval behavior is documented in [Milestone 4.2](knowledge-lifecycle.md). Legacy document approval alone no longer enables retrieval. Earlier validation records below describe their original revision.
+
 # Architecture - Phase 2
 
 The draft-only AI provider, retrieval and processing foundation is documented in
