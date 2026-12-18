@@ -370,3 +370,52 @@ def test_completion_commit_failure_no_replay(queue, monkeypatch):
     )
     assert ai_worker.drain(queue) == 1
     assert rows(queue, IntegrationJob)[0].status == "succeeded"
+
+
+def test_two_workers_same_conversation_and_recovery(queue, monkeypatch):
+    from app.services.ai_orchestration import eligible_for_review
+
+    assert send() == 200
+    entered, release = Event(), Event()
+    original = MockAIProvider.analyze
+
+    def analyze(self, context, preferred):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(25)
+        return original(self, context, preferred)
+
+    monkeypatch.setattr(MockAIProvider, "analyze", analyze)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        older = pool.submit(ai_worker.drain, queue, 1)
+        try:
+            assert entered.wait(25)
+            data = payload()
+            data["entry"][0]["changes"][0]["value"]["messages"][0]["id"] = (
+                "wamid.correction"
+            )
+            assert signed(TestClient(app), data).status_code == 200
+            assert ai_worker.drain(queue, 1) == 1
+        finally:
+            release.set()
+        assert older.result() == 1
+    with Session(queue) as session, session.begin():
+        old, new = session.scalars(
+            select(AIProcessing).order_by(AIProcessing.created_at)
+        ).all()
+        assert not eligible_for_review(session, old)
+        assert eligible_for_review(session, new)
+        # Simulate lost queue completion while keeping the durable AI result.
+        job = session.scalar(
+            select(IntegrationJob).where(
+                IntegrationJob.idempotency_key.endswith(str(old.source_message_id))
+            )
+        )
+        job.status = "running"
+        job.updated_at = datetime.now(UTC) - timedelta(hours=1)
+    assert ai_worker.drain(queue, 1) == 1
+    with Session(queue) as session, session.begin():
+        old = session.scalar(
+            select(AIProcessing).where(AIProcessing.error_code == "superseded")
+        )
+        assert not eligible_for_review(session, old)
