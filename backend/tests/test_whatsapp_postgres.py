@@ -71,6 +71,17 @@ def webhook_database(engine, monkeypatch):  # noqa: F811
     )
     try:
         Base.metadata.create_all(isolated)
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "knowledge_revision",
+            "migrations/versions/f420a9b713ce_knowledge_lifecycle.py",
+        )
+        revision = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(revision)
+        with isolated.raw_connection() as wrapper:
+            revision.install_guards(wrapper.driver_connection, schema)
+            wrapper.driver_connection.commit()
         runtime_url = os.environ.get("TEST_RUNTIME_DATABASE_URL")
         if runtime_url:
             with isolated.raw_connection() as wrapper:
