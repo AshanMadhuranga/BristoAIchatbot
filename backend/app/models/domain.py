@@ -436,10 +436,47 @@ class AIProcessing(Record, Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ProductVariant(Record, Base):
+    __tablename__ = "product_variants"
+    product_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("products.id"), index=True)
+    sku: Mapped[str] = mapped_column(String(80), unique=True)
+    market: Mapped[str] = mapped_column(String(32), index=True)
+    size_cm: Mapped[Decimal] = mapped_column(Numeric(6, 2))
+    coating: Mapped[str] = mapped_column(String(80))
+    attributes: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(
+        status_type("variant_status", "draft", "approved", "archived"), default="draft"
+    )
+    conflicted: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    approved_hash: Mapped[str | None] = mapped_column(String(64))
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("staff_users.id"))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("size_cm > 0", name="variant_size_positive"),
+        CheckConstraint(
+            "status != 'approved' OR (approved_hash IS NOT NULL AND approved_by IS NOT NULL AND approved_at IS NOT NULL)",
+            name="variant_approval_required",
+        ),
+    )
+
+
+class ProductAlias(Record, Base):
+    __tablename__ = "product_aliases"
+    variant_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("product_variants.id"), index=True
+    )
+    normalized: Mapped[str] = mapped_column(String(200), index=True)
+    __table_args__ = (UniqueConstraint("variant_id", "normalized"),)
+
+
 class KnowledgeRevision(Record, Base):
     __tablename__ = "knowledge_revisions"
     document_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("knowledge_documents.id"), index=True
+    )
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("product_variants.id", name="fk_knowledge_revision_variant"),
+        index=True,
     )
     manifest: Mapped[dict] = mapped_column(JSON)
     manifest_hash: Mapped[str] = mapped_column(String(64))
