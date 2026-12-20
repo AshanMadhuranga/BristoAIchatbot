@@ -359,12 +359,22 @@ def test_revision_migration_round_trip(corpus):
     )
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
+    variant_spec = importlib.util.spec_from_file_location(
+        "variant_migration",
+        Path("migrations/versions/a643ff02b17d_product_retrieval.py"),
+    )
+    variant_migration = importlib.util.module_from_spec(variant_spec)
+    variant_spec.loader.exec_module(variant_migration)
     for step in ("downgrade", "upgrade", "downgrade", "upgrade"):
         with (
             admin.begin() as connection,
             Operations.context(MigrationContext.configure(connection)),
         ):
+            if step == "downgrade":
+                variant_migration.downgrade()
             getattr(migration, step)()
+            if step == "upgrade":
+                variant_migration.upgrade()
             assert (
                 connection.scalar(
                     text("SELECT content FROM knowledge_chunks WHERE id=:id"),
