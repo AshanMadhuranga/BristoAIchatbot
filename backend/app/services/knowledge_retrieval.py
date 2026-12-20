@@ -4,7 +4,7 @@ import hashlib
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from sqlalchemy import Float, bindparam, func, or_, select
+from sqlalchemy import Float, bindparam, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from app.integrations.ai import Source, Usage
@@ -16,7 +16,7 @@ from app.models.domain import (
     StorageObject,
 )
 from app.models.vector import Vector, validate_vector
-from app.services.knowledge_lifecycle import intact, lock_document, published_now
+from app.services.knowledge_lifecycle import intact, lock_document, published_batch
 
 
 def content_hash(content):
@@ -27,6 +27,8 @@ def content_hash(content):
 class RetrievalResult:
     sources: list[Source]
     usage: Usage = field(default_factory=Usage)
+    outcome: str | None = None
+    reason: str | None = None
 
 
 class Retriever(Protocol):
@@ -85,6 +87,8 @@ class PgvectorRetriever:
         market="fictional",
         language="en",
         product_id=None,
+        variant_id=None,
+        lexical=False,
         category_id=None,
         kinds=None,
     ):
@@ -97,6 +101,7 @@ class PgvectorRetriever:
             product_id,
             category_id,
         )
+        self.variant_id, self.lexical = variant_id, lexical
         self.kinds = kinds or {
             "product",
             "instructions",
@@ -111,6 +116,10 @@ class PgvectorRetriever:
 
     def query(self):
         return approved_query().where(
+            or_(
+                KnowledgeRevision.variant_id.is_(None),
+                KnowledgeRevision.variant_id == self.variant_id,
+            ),
             KnowledgeRevision.market == self.market,
             KnowledgeRevision.language == self.language,
             KnowledgeRevision.kind.in_(self.kinds),
@@ -141,6 +150,15 @@ class PgvectorRetriever:
         distance = KnowledgeChunk.embedding.op(
             "OPERATOR(public.<=>)", return_type=Float
         )(bindparam("query_vector", vector, type_=Vector()))
+        lexical_rank = func.ts_rank_cd(
+            func.to_tsvector(literal_column("'simple'"), KnowledgeChunk.content),
+            func.plainto_tsquery(literal_column("'simple'"), query),
+        )
+        rank = (
+            (1 - distance) + 0.05 * func.least(lexical_rank, 1.0)
+            if self.lexical
+            else 1 - distance
+        )
         statement = (
             self.query()
             .add_columns(distance.label("distance"))
@@ -148,16 +166,37 @@ class PgvectorRetriever:
                 KnowledgeChunk.embedding.is_not(None),
                 KnowledgeChunk.embedding_model == self.embedder.model,
             )
-            .order_by(distance, KnowledgeChunk.id)
+            .order_by(rank.desc(), KnowledgeChunk.id)
             .limit(20)
         )
         with Session(self.engine) as session:
+            candidates = [
+                (chunk.id, document.id, chunk.revision_id, dist)
+                for chunk, document, dist in session.execute(statement)
+            ]
+            batch = published_batch(
+                session,
+                [revision for _, _, revision, _ in candidates],
+                document_ids=[document for _, document, _, _ in candidates],
+                chunk_ids=[chunk for chunk, _, _, _ in candidates],
+            )
             sources = []
-            for chunk, document, dist in session.execute(statement):
+            for chunk_id, document_id, revision_id, dist in candidates:
+                chunk = batch.chunks.get(chunk_id)
+                revision = batch.revisions.get(revision_id)
+                document = batch.documents.get(document_id)
                 score = max(-1.0, min(1.0, 1 - float(dist)))
                 if (
-                    not published_now(session, chunk.revision_id)
+                    revision_id not in batch.valid_revisions
+                    or not chunk
+                    or not document
+                    or not revision
+                    or chunk.document_id != document_id
+                    or chunk.revision_id != revision_id
+                    or not self.applicable(revision)
                     or score < self.min_score
+                    or chunk.embedding is None
+                    or chunk.embedding_model != self.embedder.model
                     or chunk.embedding_hash != content_hash(chunk.content)
                     or not 1 <= len(chunk.content) <= 2000
                 ):
@@ -166,19 +205,28 @@ class PgvectorRetriever:
                     Source(
                         str(document.id),
                         str(chunk.id),
-                        session.get(KnowledgeRevision, chunk.revision_id).manifest[
-                            "title"
-                        ],
+                        revision.manifest["title"],
                         chunk.content,
                         chunk.embedding_hash,
                         score,
                         str(chunk.revision_id),
-                        session.get(KnowledgeRevision, chunk.revision_id).manifest_hash,
+                        revision.manifest_hash,
                     )
                 )
                 if len(sources) == 3:
                     break
         return RetrievalResult(sources, embedded.usage)
+
+    def applicable(self, revision):
+        """Recheck structured scope on the refreshed, locked evidence snapshot."""
+        return (
+            revision.market == self.market
+            and revision.language == self.language
+            and revision.kind in self.kinds
+            and revision.variant_id in (None, self.variant_id)
+            and revision.product_id in (None, self.product_id)
+            and revision.category_id in (None, self.category_id)
+        )
 
 
 def index_document(engine, document_id, embedder):
@@ -244,3 +292,52 @@ def index_document(engine, document_id, embedder):
                 content_hash(body),
             )
     return len(vectors)
+
+
+class ProductAwareRetriever:
+    """Explicit product resolution before any embedding; history supplies family context."""
+
+    def __init__(
+        self, engine, embedder, *, market, language="en", kinds=None, min_score=0.75
+    ):
+        self.engine, self.embedder = engine, embedder
+        self.market, self.language, self.kinds, self.min_score = (
+            market,
+            language,
+            kinds,
+            min_score,
+        )
+
+    def search(self, query):
+        return self.search_context([query])
+
+    def search_context(self, messages, *, language=None):
+        import re
+
+        from app.services.product_catalog import resolve_product
+
+        query = messages[-1]
+        if re.search(
+            r"\b(stock|availability|reservation|reserve)\b", query, re.IGNORECASE
+        ):
+            return RetrievalResult(
+                [], outcome="human_handoff", reason="unsupported_dynamic_stock"
+            )
+        with Session(self.engine) as session:
+            resolution = resolve_product(session, query, self.market, messages[:-1])
+        if resolution.outcome != "resolved":
+            return RetrievalResult(
+                [], outcome="clarification_required", reason=resolution.reason
+            )
+        return PgvectorRetriever(
+            self.engine,
+            self.embedder,
+            market=self.market,
+            language=language or self.language,
+            product_id=resolution.product_id,
+            category_id=resolution.category_id,
+            variant_id=resolution.variant_id,
+            kinds=self.kinds,
+            min_score=self.min_score,
+            lexical=True,
+        ).search(query)
