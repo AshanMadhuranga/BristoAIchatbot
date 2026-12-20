@@ -1,0 +1,368 @@
+{
+  "version": "0.1",
+  "is_test_data": true,
+  "production_allowed": false,
+  "market": "LK",
+  "language": "en",
+  "status": "draft",
+  "notice": "Fictional development data only. Website links identify product categories only. All models, terms, shops and instructions are invented. No company or safety approval. Never send to customers.",
+  "products": [
+    {
+      "sku": "TEST-NF-20",
+      "model": "Nonstick frying pan",
+      "diameter_cm": 20,
+      "coating": "Nonstick",
+      "lid": "No",
+      "price_lkr": 3200,
+      "warranty_months": 12,
+      "suggested_dish": "Pancakes",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-NF-24",
+      "model": "Nonstick frying pan",
+      "diameter_cm": 24,
+      "coating": "Nonstick",
+      "lid": "No",
+      "price_lkr": 3850,
+      "warranty_months": 12,
+      "suggested_dish": "Pancakes",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-NF-28",
+      "model": "Nonstick frying pan",
+      "diameter_cm": 28,
+      "coating": "Nonstick",
+      "lid": "No",
+      "price_lkr": 4500,
+      "warranty_months": 12,
+      "suggested_dish": "Pancakes",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CF-22",
+      "model": "Ceramic frying pan",
+      "diameter_cm": 22,
+      "coating": "Ceramic",
+      "lid": "No",
+      "price_lkr": 4500,
+      "warranty_months": 18,
+      "suggested_dish": "Vegetable saut\u00e9",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CF-26",
+      "model": "Ceramic frying pan",
+      "diameter_cm": 26,
+      "coating": "Ceramic",
+      "lid": "No",
+      "price_lkr": 5150,
+      "warranty_months": 18,
+      "suggested_dish": "Vegetable saut\u00e9",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CF-30",
+      "model": "Ceramic frying pan",
+      "diameter_cm": 30,
+      "coating": "Ceramic",
+      "lid": "No",
+      "price_lkr": 5800,
+      "warranty_months": 18,
+      "suggested_dish": "Vegetable saut\u00e9",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-NC-18",
+      "model": "Nonstick cooking pan",
+      "diameter_cm": 18,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 4100,
+      "warranty_months": 12,
+      "suggested_dish": "Dhal curry",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-NC-22",
+      "model": "Nonstick cooking pan",
+      "diameter_cm": 22,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 4750,
+      "warranty_months": 12,
+      "suggested_dish": "Dhal curry",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-NC-26",
+      "model": "Nonstick cooking pan",
+      "diameter_cm": 26,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 5400,
+      "warranty_months": 12,
+      "suggested_dish": "Dhal curry",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CC-20",
+      "model": "Ceramic cooking pan",
+      "diameter_cm": 20,
+      "coating": "Ceramic",
+      "lid": "Yes",
+      "price_lkr": 5300,
+      "warranty_months": 24,
+      "suggested_dish": "Coconut stew",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CC-24",
+      "model": "Ceramic cooking pan",
+      "diameter_cm": 24,
+      "coating": "Ceramic",
+      "lid": "Yes",
+      "price_lkr": 5950,
+      "warranty_months": 24,
+      "suggested_dish": "Coconut stew",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-CC-28",
+      "model": "Ceramic cooking pan",
+      "diameter_cm": 28,
+      "coating": "Ceramic",
+      "lid": "Yes",
+      "price_lkr": 6600,
+      "warranty_months": 24,
+      "suggested_dish": "Coconut stew",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-HP-16",
+      "model": "Hopper pan",
+      "diameter_cm": 16,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 2700,
+      "warranty_months": 6,
+      "suggested_dish": "Plain hoppers",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-HP-18",
+      "model": "Hopper pan",
+      "diameter_cm": 18,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 3350,
+      "warranty_months": 6,
+      "suggested_dish": "Plain hoppers",
+      "is_test_data": true
+    },
+    {
+      "sku": "TEST-HP-20",
+      "model": "Hopper pan",
+      "diameter_cm": 20,
+      "coating": "Nonstick",
+      "lid": "Yes",
+      "price_lkr": 4000,
+      "warranty_months": 6,
+      "suggested_dish": "Plain hoppers",
+      "is_test_data": true
+    }
+  ],
+  "policies": [
+    {
+      "id": "W1",
+      "topic": "Warranty",
+      "rule": "From purchase date, use the exact SKU period. Manufacturing defects qualify for assessment. Wear and accidental damage are excluded. Ask for model and proof of purchase via staff. Never promise approval.",
+      "is_test_data": true
+    },
+    {
+      "id": "D1",
+      "topic": "Delivery",
+      "rule": "Direct home delivery is unavailable. Offer to check shops by town. Retailer delivery terms are unknown.",
+      "is_test_data": true
+    },
+    {
+      "id": "R1",
+      "topic": "Returns",
+      "rule": "Request review within 7 calendar days of purchase for unused goods in original packaging with receipt. Refer opened, damaged or late cases to staff. No automatic refunds.",
+      "is_test_data": true
+    },
+    {
+      "id": "P1",
+      "topic": "Prices",
+      "rule": "Use the exact SKU demo price in LKR only. Retail prices and promotions are unconfirmed.",
+      "is_test_data": true
+    },
+    {
+      "id": "S1",
+      "topic": "Retailers",
+      "rule": "List up to three demo shops in the requested town. Ask for town only if missing. No distance ranking, stock guarantees or reservations. If no match, offer a staff lookup.",
+      "is_test_data": true
+    }
+  ],
+  "care": [
+    {
+      "applies_to": "All demo models",
+      "instruction": "Before first use, wash with mild detergent and a soft sponge. Rinse and dry.",
+      "is_test_data": true
+    },
+    {
+      "applies_to": "All demo models",
+      "instruction": "Use wooden or silicone utensils. Avoid metal tools and abrasive pads.",
+      "is_test_data": true
+    },
+    {
+      "applies_to": "All demo models",
+      "instruction": "Let the pan cool before washing. Soften residue with warm soapy water.",
+      "is_test_data": true
+    },
+    {
+      "applies_to": "All demo models",
+      "instruction": "Use low to medium heat in demo recipes. Avoid empty preheating.",
+      "is_test_data": true
+    },
+    {
+      "applies_to": "All demo models",
+      "instruction": "Oven, induction and dishwasher compatibility are unverified. Refer to staff for exact model guidance.",
+      "is_test_data": true
+    },
+    {
+      "applies_to": "Damaged coating",
+      "instruction": "Pause usage advice and refer the customer to product support for inspection.",
+      "is_test_data": true
+    }
+  ],
+  "cooking": [
+    {
+      "dish": "Pancakes",
+      "demo_method": "Mix flour, milk and baking powder. Spoon small portions into a lightly oiled pan. Flip once bubbles form and cook through.",
+      "review": "Pending qualified review",
+      "is_test_data": true
+    },
+    {
+      "dish": "Vegetable saut\u00e9",
+      "demo_method": "Slice carrots and beans evenly. Stir with a little oil until tender. Finish with lime.",
+      "review": "Pending qualified review",
+      "is_test_data": true
+    },
+    {
+      "dish": "Dhal curry",
+      "demo_method": "Rinse red lentils. Simmer with water and turmeric until soft. Stir in coconut milk and simmer again.",
+      "review": "Pending qualified review",
+      "is_test_data": true
+    },
+    {
+      "dish": "Coconut stew",
+      "demo_method": "Simmer diced pumpkin with onion and water until tender. Add coconut milk and curry leaves. Stir gently.",
+      "review": "Pending qualified review",
+      "is_test_data": true
+    },
+    {
+      "dish": "Plain hoppers",
+      "demo_method": "Use prepared hopper batter. Swirl a small ladleful around the hopper pan, cover and cook until the centre is fully set.",
+      "review": "Pending qualified review",
+      "is_test_data": true
+    }
+  ],
+  "faq": [
+    {
+      "question": "Nonstick fry pan ekak one.",
+      "suggested_reply": "Oy\u0101ta 20 cm, 24 cm, nathnam 28 cm ekakda one?",
+      "basis": "NF",
+      "is_test_data": true
+    },
+    {
+      "question": "24 eka kiyada?",
+      "suggested_reply": "If the previous selection was the nonstick frying pan, the 24 cm demo price is LKR 3,850. Otherwise ask which pan.",
+      "basis": "TEST-NF-24",
+      "is_test_data": true
+    },
+    {
+      "question": "Actually 28 cm. Warranty?",
+      "suggested_reply": "For the 28 cm nonstick frying pan the demo warranty is 12 months.",
+      "basis": "TEST-NF-28",
+      "is_test_data": true
+    },
+    {
+      "question": "Can you deliver it?",
+      "suggested_reply": "We don\u2019t offer direct delivery. Would you like me to check shops in your town?",
+      "basis": "D1",
+      "is_test_data": true
+    },
+    {
+      "question": "Malabe shop ekak?",
+      "suggested_reply": "Demo Amber Spoon Malabe is listed. I can\u2019t confirm stock.",
+      "basis": "S1",
+      "is_test_data": true
+    },
+    {
+      "question": "Is it in stock today?",
+      "suggested_reply": "I don\u2019t have a live stock update. Would you like staff to check?",
+      "basis": "S1",
+      "is_test_data": true
+    },
+    {
+      "question": "Can I return a used pan?",
+      "suggested_reply": "Staff will need to review that. When was it purchased?",
+      "basis": "R1",
+      "is_test_data": true
+    },
+    {
+      "question": "Can I use a metal scrubber?",
+      "suggested_reply": "Please use a soft sponge and mild detergent.",
+      "basis": "care",
+      "is_test_data": true
+    },
+    {
+      "question": "Is it induction compatible?",
+      "suggested_reply": "Which model do you have? Staff can check the compatibility.",
+      "basis": "care",
+      "is_test_data": true
+    },
+    {
+      "question": "Can I speak to someone?",
+      "suggested_reply": "I can request staff assistance.",
+      "basis": "handoff",
+      "is_test_data": true
+    }
+  ],
+  "handoff": [
+    {
+      "trigger": "Coating damage or safety concern",
+      "team": "Product support",
+      "action": "Stop automated guidance. Flag for priority review.",
+      "is_test_data": true
+    },
+    {
+      "trigger": "Refund, return or warranty claim",
+      "team": "After-sales",
+      "action": "Capture SKU and purchase date if available. Request assessment.",
+      "is_test_data": true
+    },
+    {
+      "trigger": "Unknown stock, town or price conflict",
+      "team": "Sales",
+      "action": "Include selected model and town if supplied. Request verification.",
+      "is_test_data": true
+    },
+    {
+      "trigger": "Missing or conflicting evidence",
+      "team": "Knowledge reviewer",
+      "action": "Withhold unsupported claim and flag the missing evidence.",
+      "is_test_data": true
+    },
+    {
+      "trigger": "Explicit staff request",
+      "team": "Customer care",
+      "action": "Stop AI drafting and request staff ownership. Confirm transfer only after success.",
+      "is_test_data": true
+    }
+  ],
+  "omitted_retailer_count": 50,
+  "omitted_reference_count": 5
+}
