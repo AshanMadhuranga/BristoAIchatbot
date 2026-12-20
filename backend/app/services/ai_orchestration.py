@@ -12,15 +12,9 @@ from app.integrations.ai import AIProviderError, ContextMessage, Draft, Understa
 from app.models.domain import (
     AIProcessing,
     Conversation,
-    KnowledgeChunk,
-    KnowledgeDocument,
-    KnowledgePublication,
-    KnowledgeRevision,
     Message,
-    StorageObject,
     WhatsAppOutbound,
 )
-from app.services.knowledge_lifecycle import published_now
 from app.services.knowledge_retrieval import content_hash
 
 LANGUAGES = {"en", "si", "ta", "si-Latn", "si-en", "ta-en"}
@@ -194,58 +188,47 @@ def validated_answer(draft, language, sources):
 
 
 def revalidate_sources(session, result):
-    for citation in result["citations"]:
-        # Runtime is read-only on knowledge. Recheck current approval/content;
-        # drafts remain review-required and are not authorization to send later.
-        document = session.get(
-            KnowledgeDocument,
-            UUID(citation["document_id"]),
-        )
-        from app.services.knowledge_lifecycle import evidence_lock
+    """Validate all citations as one transaction-scoped evidence snapshot."""
+    from app.services.knowledge_lifecycle import published_batch
 
-        if document:
-            evidence_lock(session, document.id, shared=True)
-        publication = (
-            session.scalar(
-                select(KnowledgePublication).where(
-                    KnowledgePublication.document_id == document.id
-                )
-            )
-            if document
-            else None
-        )
-        chunk = session.get(
-            KnowledgeChunk, UUID(citation["chunk_id"]), populate_existing=True
-        )
-        revision = (
-            session.get(KnowledgeRevision, chunk.revision_id, populate_existing=True)
-            if chunk and chunk.revision_id
-            else None
-        )
-
-        if (
-            not publication
-            or not revision
-            or publication.revision_id != revision.id
-            or revision.status != "published"
-            or citation.get("revision_id") != str(revision.id)
-            or citation.get("manifest_hash") != revision.manifest_hash
-            or not published_now(session, revision.id)
-        ):
+    try:
+        citations = result["citations"]
+        if not isinstance(citations, list) or len(citations) > 3:
             return False
+        references = [
+            (
+                citation,
+                UUID(citation["document_id"]),
+                UUID(citation["chunk_id"]),
+                UUID(citation["revision_id"]),
+            )
+            for citation in citations
+        ]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    batch = published_batch(
+        session,
+        [revision for _, _, _, revision in references],
+        document_ids=[document for _, document, _, _ in references],
+        chunk_ids=[chunk for _, _, chunk, _ in references],
+    )
+    for citation, document_id, chunk_id, revision_id in references:
+        chunk = batch.chunks.get(chunk_id)
+        revision = batch.revisions.get(revision_id)
         if (
-            not document
+            revision_id not in batch.valid_revisions
             or not chunk
-            or chunk.document_id != document.id
-            or document.status == "archived"
-            or content_hash(chunk.content) != citation["content_hash"]
+            or not revision
+            or revision.document_id != document_id
+            or chunk.document_id != document_id
+            or chunk.revision_id != revision_id
+            or citation.get("manifest_hash") != revision.manifest_hash
+            or content_hash(chunk.content) != citation.get("content_hash")
+            or not isinstance(citation.get("quote"), str)
+            or not citation["quote"]
             or citation["quote"] not in chunk.content
         ):
             return False
-        if document.storage_id:
-            storage = session.get(StorageObject, document.storage_id)
-            if not storage or storage.deleted_at:
-                return False
     return True
 
 
@@ -370,9 +353,19 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
             elif understanding.intent in HANDOFF_INTENTS:
                 result = fallback("human_handoff", language)
             else:
-                retrieved = retriever.search(context[-1].text)
+                from app.services.knowledge_retrieval import ProductAwareRetriever
+
+                retrieved = (
+                    retriever.search_context(
+                        [m.text for m in context if m.role == "user"], language=language
+                    )
+                    if isinstance(retriever, ProductAwareRetriever)
+                    else retriever.search(context[-1].text)
+                )
                 usage["embedding"] = asdict(retrieved.usage)
-                if not retrieved.sources:
+                if retrieved.outcome in {"clarification_required", "human_handoff"}:
+                    result = fallback(retrieved.outcome, language)
+                elif not retrieved.sources:
                     result = fallback("insufficient_knowledge", language)
                 else:
                     composed = provider.compose(context, language, retrieved.sources)
