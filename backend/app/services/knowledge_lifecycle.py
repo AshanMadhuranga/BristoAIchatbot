@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from datetime import UTC
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select, text
 
@@ -14,6 +15,7 @@ from app.models.domain import (
     KnowledgeRevision,
     Product,
     ProductCategory,
+    ProductVariant,
     StaffUser,
     StorageObject,
 )
@@ -58,6 +60,15 @@ def evidence_lock(session, document_id, *, shared=False):
     session.execute(text(f"SELECT {function}(:key)"), {"key": key})
 
 
+def catalogue_lock(session, variant_id):
+    session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended('bristo:variant:' || :identifier, 0))"
+        ),
+        {"identifier": str(variant_id)},
+    )
+
+
 def validate_review(session, actor, reason):
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
         raise ValueError("Bounded review reason required")
@@ -90,6 +101,7 @@ def create_revision(
     valid_from,
     valid_until=None,
     product_id=None,
+    variant_id=None,
     category_id=None,
     provenance,
     reason,
@@ -113,11 +125,29 @@ def create_revision(
         )
         or (
             kind in {"instructions", "care", "product"}
-            and not (product_id or category_id)
+            and not (product_id or category_id or variant_id)
         )
-        or (kind == "cooking" and (product_id or category_id))
+        or (kind == "cooking" and (product_id or category_id or variant_id))
     ):
         raise ValueError("Invalid knowledge applicability or content")
+    variant_hash = None
+    if variant_id:
+        from app.models.domain import ProductVariant
+        from app.services.product_catalog import variant_eligible
+
+        variant = session.get(ProductVariant, variant_id)
+        if (
+            not variant_eligible(session, variant, lock=True)
+            or variant.market != market
+        ):
+            raise ValueError("Approved applicable variant required")
+        parent = session.get(Product, variant.product_id)
+        if (product_id and product_id != parent.id) or (
+            category_id and category_id != parent.category_id
+        ):
+            raise ValueError("Variant applicability mismatch")
+        product_id, category_id = parent.id, parent.category_id
+        variant_hash = variant.approved_hash
     if product_id and session.get(Product, product_id) is None:
         raise ValueError("Product required")
     if category_id and session.get(ProductCategory, category_id) is None:
@@ -135,6 +165,8 @@ def create_revision(
         "language": language,
         "valid_from": valid_from.astimezone(UTC).isoformat(),
         "valid_until": valid_until.astimezone(UTC).isoformat() if valid_until else None,
+        "variant_id": str(variant_id) if variant_id else None,
+        "variant_hash": variant_hash,
         "product_id": str(product_id) if product_id else None,
         "category_id": str(category_id) if category_id else None,
         "provenance": provenance,
@@ -150,6 +182,7 @@ def create_revision(
         valid_from=valid_from,
         valid_until=valid_until,
         product_id=product_id,
+        variant_id=variant_id,
         category_id=category_id,
         is_test_data=doc.is_test_data,
     )
@@ -178,11 +211,12 @@ def create_revision(
     return revision
 
 
-def intact(session, revision):
+def intact(session, revision, *, catalogue_locked=False):
     chunks = session.scalars(
         select(KnowledgeChunk)
         .where(KnowledgeChunk.revision_id == revision.id)
         .order_by(KnowledgeChunk.position)
+        .execution_options(populate_existing=True)
     ).all()
     m = revision.manifest
     from uuid import UUID
@@ -196,8 +230,21 @@ def intact(session, revision):
         storage is None or storage.deleted_at or storage.sha256 != m["storage_sha256"]
     ):
         return False
+    if revision.variant_id:
+        from app.services.product_catalog import variant_eligible
+
+        variant = session.get(
+            ProductVariant, revision.variant_id, populate_existing=True
+        )
+        if (
+            not variant_eligible(session, variant, lock=not catalogue_locked)
+            or variant.approved_hash != m.get("variant_hash")
+            or variant.market != revision.market
+        ):
+            return False
     return (
-        digest(m) == revision.manifest_hash
+        str(revision.variant_id or "") == str(m.get("variant_id") or "")
+        and digest(m) == revision.manifest_hash
         and [c.content for c in chunks] == m["contents"]
         and all(c.document_id == revision.document_id for c in chunks)
         and revision.kind == m["kind"]
@@ -215,13 +262,10 @@ def intact(session, revision):
     )
 
 
-def publication_ready(session, revision, now):
-    chunks = session.scalars(
-        select(KnowledgeChunk).where(KnowledgeChunk.revision_id == revision.id)
-    ).all()
-    return (
-        intact(session, revision)
-        and not revision.manifest["conflict"]
+def _ready_at(revision, chunks, now):
+    """Pure checks: callers establish integrity/locks before their clock sample."""
+    return bool(
+        not revision.manifest["conflict"]
         and revision.approved_hash == revision.manifest_hash
         and revision.approved_by
         and revision.approved_at
@@ -238,6 +282,136 @@ def publication_ready(session, revision, now):
     )
 
 
+def publication_ready(session, revision):
+    # Callers hold the document evidence lock. intact acquires the catalogue
+    # lock next; time must be sampled after that potentially blocking operation.
+    if not intact(session, revision):
+        return False
+    revision = session.get(KnowledgeRevision, revision.id, populate_existing=True)
+    chunks = session.scalars(
+        select(KnowledgeChunk).where(KnowledgeChunk.revision_id == revision.id)
+    ).all()
+    now = session.scalar(select(func.clock_timestamp()))
+    return _ready_at(revision, chunks, now)
+
+
+@dataclass(frozen=True)
+class EvidenceBatch:
+    """Ephemeral snapshot, not approval. Caller holds the transaction until decision."""
+
+    documents: dict
+    revisions: dict
+    chunks: dict
+    valid_revisions: frozenset
+    checked_at: datetime | None
+
+
+def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
+    """Lock bounded caller evidence: all documents (UUID order), then all variants.
+
+    Normal writers own one document or variant per transaction. Never acquire a
+    new document after catalogue locks, and never call a provider in this scope.
+    Identity bindings are immutable; unexpected changes fail closed rather than
+    extending the lock set out of order. Expiry uses one post-lock clock sample.
+    """
+    ids, docs, requested_chunks = set(revision_ids), set(document_ids), set(chunk_ids)
+    links = (
+        session.execute(
+            select(
+                KnowledgeChunk.id,
+                KnowledgeChunk.document_id,
+                KnowledgeChunk.revision_id,
+            ).where(KnowledgeChunk.id.in_(requested_chunks))
+        ).all()
+        if requested_chunks
+        else []
+    )
+    ids.update(row.revision_id for row in links if row.revision_id)
+    docs.update(row.document_id for row in links)
+    if not ids:
+        return EvidenceBatch({}, {}, {}, frozenset(), None)
+    bindings = {
+        row.id: (row.document_id, row.variant_id)
+        for row in session.execute(
+            select(
+                KnowledgeRevision.id,
+                KnowledgeRevision.document_id,
+                KnowledgeRevision.variant_id,
+            ).where(KnowledgeRevision.id.in_(ids))
+        )
+    }
+    docs.update(document for document, _ in bindings.values())
+    for identifier in sorted(docs, key=str):
+        evidence_lock(session, identifier, shared=True)
+    variants = {variant for _, variant in bindings.values() if variant}
+    for identifier in sorted(variants, key=str):
+        catalogue_lock(session, identifier)
+
+    # Refresh every identity-map object only after the complete lock set is held.
+    def fresh(model, condition):
+        return session.scalars(
+            select(model).where(condition).execution_options(populate_existing=True)
+        ).all()
+
+    documents = {
+        row.id: row for row in fresh(KnowledgeDocument, KnowledgeDocument.id.in_(docs))
+    }
+    revisions = {
+        row.id: row for row in fresh(KnowledgeRevision, KnowledgeRevision.id.in_(ids))
+    }
+    chunks = {
+        row.id: row
+        for row in fresh(
+            KnowledgeChunk,
+            KnowledgeChunk.revision_id.in_(ids)
+            | KnowledgeChunk.id.in_(requested_chunks),
+        )
+    }
+    publications = {
+        row.document_id: row
+        for row in fresh(
+            KnowledgePublication, KnowledgePublication.document_id.in_(docs)
+        )
+    }
+    fresh(ProductVariant, ProductVariant.id.in_(variants))
+    storage_ids = {row.storage_id for row in documents.values() if row.storage_id}
+    storage = {
+        row.id: row for row in fresh(StorageObject, StorageObject.id.in_(storage_ids))
+    }
+    grouped = {}
+    for chunk in chunks.values():
+        grouped.setdefault(chunk.revision_id, []).append(chunk)
+    integrity = {
+        identifier: bindings.get(identifier)
+        == (revision.document_id, revision.variant_id)
+        and intact(session, revision, catalogue_locked=True)
+        for identifier, revision in revisions.items()
+    }
+    now = session.scalar(select(func.clock_timestamp()))
+    # No further locks or database reads after this sample.
+    valid = set()
+    for identifier, revision in revisions.items():
+        document = documents.get(revision.document_id)
+        publication = publications.get(revision.document_id)
+        source = (
+            storage.get(document.storage_id)
+            if document and document.storage_id
+            else None
+        )
+        if (
+            document
+            and document.status != "archived"
+            and (not document.storage_id or (source and not source.deleted_at))
+            and publication
+            and publication.revision_id == identifier
+            and revision.status == "published"
+            and integrity[identifier]
+            and _ready_at(revision, grouped.get(identifier, []), now)
+        ):
+            valid.add(identifier)
+    return EvidenceBatch(documents, revisions, chunks, frozenset(valid), now)
+
+
 def transition_revision(
     session, revision_id, actor, target, reason, *, expected_publication=None
 ):
@@ -249,7 +423,6 @@ def transition_revision(
     revision = session.get(
         KnowledgeRevision, revision_id, with_for_update=True, populate_existing=True
     )
-    now = session.scalar(select(func.clock_timestamp()))
     transitions = {
         "draft": {"in_review", "retired"},
         "in_review": {"approved", "retired"},
@@ -270,19 +443,17 @@ def transition_revision(
     if target == "approved":
         if revision.manifest["conflict"]:
             raise ValueError("Unresolved conflict")
+        now = session.scalar(select(func.clock_timestamp()))
         revision.approved_by, revision.approved_at, revision.approved_hash = (
             actor,
             now,
             revision.manifest_hash,
         )
     if target == "published":
-        now = session.scalar(select(func.clock_timestamp()))
         current = publication.revision_id if publication else None
         if doc.status == "archived":
             raise ValueError("Document retired")
-        if current != expected_publication or not publication_ready(
-            session, revision, now
-        ):
+        if current != expected_publication or not publication_ready(session, revision):
             raise ValueError("Publication changed or revision not ready")
         if publication:
             old = session.get(KnowledgeRevision, current, with_for_update=True)
@@ -306,21 +477,4 @@ def transition_revision(
 
 
 def published_now(session, revision_id):
-    snapshot = session.get(KnowledgeRevision, revision_id)
-    if snapshot is None:
-        return False
-    evidence_lock(session, snapshot.document_id, shared=True)
-    revision = session.get(KnowledgeRevision, revision_id, populate_existing=True)
-    publication = session.scalar(
-        select(KnowledgePublication)
-        .where(KnowledgePublication.document_id == revision.document_id)
-        .execution_options(populate_existing=True)
-    )
-    return (
-        publication is not None
-        and publication.revision_id == revision.id
-        and revision.status == "published"
-        and publication_ready(
-            session, revision, session.scalar(select(func.clock_timestamp()))
-        )
-    )
+    return revision_id in published_batch(session, [revision_id]).valid_revisions
