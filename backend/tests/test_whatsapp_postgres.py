@@ -81,6 +81,13 @@ def webhook_database(engine, monkeypatch):  # noqa: F811
         spec.loader.exec_module(revision)
         with isolated.raw_connection() as wrapper:
             revision.install_guards(wrapper.driver_connection, schema)
+            variant_spec = importlib.util.spec_from_file_location(
+                "variant_revision",
+                "migrations/versions/a643ff02b17d_product_retrieval.py",
+            )
+            variant_revision = importlib.util.module_from_spec(variant_spec)
+            variant_spec.loader.exec_module(variant_revision)
+            variant_revision.install_guards(wrapper.driver_connection, schema)
             wrapper.driver_connection.commit()
         runtime_url = os.environ.get("TEST_RUNTIME_DATABASE_URL")
         if runtime_url:
