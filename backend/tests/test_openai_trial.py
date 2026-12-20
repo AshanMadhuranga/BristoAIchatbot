@@ -57,7 +57,7 @@ def test_cli_dispatches_trial_without_normal_retrieval(monkeypatch):
     monkeypatch.setattr(ai_draft, "get_settings", lambda: settings)
     monkeypatch.setattr(ai_draft, "get_engine", lambda: database)
     monkeypatch.setattr(ai_draft, "run_trial", trial)
-    monkeypatch.setattr(ai_draft, "PgvectorRetriever", normal)
+    monkeypatch.setattr(ai_draft, "ProductAwareRetriever", normal)
     monkeypatch.setattr(ai_draft, "process_message", normal)
     ai_draft.main()
     trial.assert_called_once_with(database, message_id, settings)
