@@ -8,7 +8,7 @@ from app.core.database import get_engine
 from app.integrations.ai import MockAIProvider
 from app.integrations.openai_ai import OpenAIEmbeddingProvider, OpenAIProvider
 from app.services.ai_orchestration import process_message
-from app.services.knowledge_retrieval import EmptyRetriever, PgvectorRetriever
+from app.services.knowledge_retrieval import EmptyRetriever, ProductAwareRetriever
 from app.services.openai_trial import run_trial
 
 
@@ -25,7 +25,11 @@ def main():
         provider, retriever = MockAIProvider(), EmptyRetriever()
     elif settings.ai_provider == "openai" and settings.ai_openai_enabled:
         provider = OpenAIProvider(settings)
-        retriever = PgvectorRetriever(engine, OpenAIEmbeddingProvider(settings))
+        retriever = ProductAwareRetriever(
+            engine,
+            OpenAIEmbeddingProvider(settings),
+            market=settings.ai_knowledge_market,
+        )
     else:
         raise ValueError("AI provider disabled or unknown")
     result = process_message(engine, args.message_id, provider, retriever)
