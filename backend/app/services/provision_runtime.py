@@ -24,6 +24,8 @@ WRITE_TABLES = (
 )
 READ_TABLES = (
     "products",
+    "product_variants",
+    "product_aliases",
     "support_tickets",
     "knowledge_documents",
     "knowledge_chunks",
@@ -59,6 +61,8 @@ def grant_runtime(connection, schema="public"):
                 )
             )
         if table in {
+            "product_variants",
+            "product_aliases",
             "knowledge_documents",
             "knowledge_chunks",
             "knowledge_revisions",
@@ -71,6 +75,8 @@ def grant_runtime(connection, schema="public"):
                 )
             )
         if table in {
+            "product_variants",
+            "product_aliases",
             "knowledge_documents",
             "knowledge_chunks",
             "knowledge_revisions",
