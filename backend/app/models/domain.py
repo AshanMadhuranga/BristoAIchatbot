@@ -103,9 +103,14 @@ class CustomerChannelIdentity(Record, Base):
 
 class Conversation(Record, Base):
     __tablename__ = "conversations"
+    __table_args__ = (
+        CheckConstraint("discovery_version >= 0", name="discovery_version_nonnegative"),
+    )
     inbound_count: Mapped[int] = mapped_column(Integer, server_default="0")
     ownership_generation: Mapped[int] = mapped_column(Integer, server_default="0")
     staff_owned: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    discovery_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    discovery_state: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     identity_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("customer_channel_identities.id"), index=True
     )
@@ -407,7 +412,12 @@ class AIProcessing(Record, Base):
     """One reviewed-draft processing record per inbound message, never an outbox job."""
 
     __tablename__ = "ai_processing"
+    __table_args__ = (
+        CheckConstraint("format_version IN (1,2)", name="processing_format_supported"),
+    )
+    format_version: Mapped[int] = mapped_column(Integer, server_default="1")
     ownership_generation: Mapped[int | None] = mapped_column(Integer)
+    discovery_version: Mapped[int | None] = mapped_column(Integer)
     source_message_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("messages.id"), unique=True
     )
