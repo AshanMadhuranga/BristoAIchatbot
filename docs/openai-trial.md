@@ -58,6 +58,14 @@ trial on the same message fails closed, including after a failure or interrupted
 run. All results still require human review, and no outbox row is created. No
 webhook trigger, approval UI, notification workflow or sending integration is added.
 
+Orchestration now distinguishes initial admission from finalization. Admission
+still rejects every existing processing record. The trial finalization callback
+rechecks all fixture restrictions and accepts only the claim identifier created
+by that invocation; it never rearms HTTP authorization. Existing worker callbacks
+still verify ownership at both stages. Offline success, timeout and rate-limit
+regressions cover one request, durable outcomes, mandatory review and rejection
+of a second run. This correction does not authorize a live trial.
+
 ## Offline validation
 
 Provider tests use synthetic credentials and injected `httpx.MockTransport`, not
