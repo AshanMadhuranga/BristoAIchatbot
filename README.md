@@ -1,4 +1,7 @@
-# Bristo AI - Phase 2
+# Bristo AI
+
+Current Milestone 4.4 execution guidance and dated acceptance history:
+[stabilization and guarded Windows validation](docs/m44-stabilization.md).
 
 Phase 4A adds explicit multilingual AI draft processing, approved-only pgvector
 retrieval, and offline provider tests. OpenAI access and WhatsApp sending remain
