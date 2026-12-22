@@ -10,6 +10,7 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from expiry_observation import observe_expiry, wait_for_database_lock
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 from test_ai_postgres import inbound, provider, unit_vector
@@ -135,10 +136,17 @@ def eligibility(runtime, record):
 
 @pytest.mark.parametrize("operation", ["eligibility", "retrieval"])
 @pytest.mark.parametrize("wait_on", ["document", "catalogue"])
-def test_multi_source_expiry_after_all_locks(catalogue, operation, wait_on):
+def test_multi_source_expiry_after_all_locks(catalogue, operation, wait_on, monkeypatch):
+    with observe_expiry(*catalogue[:2], monkeypatch) as measurements:
+        check_multi_source_expiry(catalogue, operation, wait_on, measurements)
+
+
+def check_multi_source_expiry(catalogue, operation, wait_on, measurements):
     data = evidence_pair(catalogue, expiring=True, global_first=wait_on == "catalogue")
+    measurements.update(deadline=data["deadline"], operation=operation, wait_on=wait_on)
     runtime, admin = catalogue[:2]
     reached, samples = threading.Event(), []
+    waiting = []
 
     def observe(conn, cursor, statement, parameters, context, executemany):
         if statement.startswith("SELECT clock_timestamp()"):
@@ -150,6 +158,7 @@ def test_multi_source_expiry_after_all_locks(catalogue, operation, wait_on):
             )
             or (wait_on == "catalogue" and "bristo:variant:" in statement)
         ):
+            waiting.append(conn.connection.driver_connection.info.backend_pid)
             reached.set()
 
     def decision():
@@ -167,11 +176,17 @@ def test_multi_source_expiry_after_all_locks(catalogue, operation, wait_on):
                     evidence_lock(blocker, data["documents"][1])
                 else:
                     lock_variant(blocker)
-                assert (
-                    blocker.scalar(text("SELECT clock_timestamp()")) < data["deadline"]
-                )
+                before_wait = blocker.scalar(text("SELECT clock_timestamp()"))
+                measurements["before_wait"] = before_wait
+                assert before_wait < data["deadline"]
+                blocker_pid = blocker.scalar(text("SELECT pg_backend_pid()"))
                 future = pool.submit(decision)
                 assert reached.wait(10)
+                wait_for_database_lock(admin, waiting[0], blocker_pid)
+                measurements.update(
+                    waiting_pid=waiting[0], blocker_pid=blocker_pid,
+                    database_lock_wait_confirmed=True,
+                )
                 assert not samples, "Clock sampled before complete lock acquisition"
                 wait_past(blocker, data["deadline"])
             result = future.result(timeout=15)
@@ -219,6 +234,11 @@ def test_reversed_citations_use_same_lock_order_in_independent_sessions(catalogu
     data = evidence_pair(catalogue)
     second = copy.deepcopy(data["result"]["result"])
     second["citations"].reverse()
+    # The accepted legacy response must still match its excerpt ordering.
+    prefix = data["result"]["result"]["response"].split("\n\n", 1)[0]
+    second["response"] = (
+        prefix + "\n\n" + "\n\n".join(c["quote"] for c in second["citations"])
+    )
     orders, waiting, reached = {}, set(), threading.Event()
 
     def observe(conn, cursor, statement, parameters, context, executemany):
