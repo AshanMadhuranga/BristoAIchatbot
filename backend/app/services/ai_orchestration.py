@@ -1,13 +1,16 @@
 """Explicit draft-only processing; never enqueues or imports outbound services."""
 
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import timedelta
 from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy import and_, case, exists, func, or_, select, tuple_
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, aliased
 
+from app.core.config import get_settings
 from app.integrations.ai import AIProviderError, ContextMessage, Draft, Understanding
 from app.models.domain import (
     AIProcessing,
@@ -187,31 +190,105 @@ def validated_answer(draft, language, sources):
     return result
 
 
-def revalidate_sources(session, result):
-    """Validate all citations as one transaction-scoped evidence snapshot."""
+def source_references(result):
+    citations = result["citations"]
+    if not isinstance(citations, list) or len(citations) > 3:
+        raise ValueError("Bounded citations required")
+    return [
+        (
+            citation,
+            UUID(citation["document_id"]),
+            UUID(citation["chunk_id"]),
+            UUID(citation["revision_id"]),
+        )
+        for citation in citations
+    ]
+
+
+def result_evidence(session, result, variant_ids=()):
+    """Collect the entire decision lock set, including fallback discovery heads."""
     from app.services.knowledge_lifecycle import published_batch
 
-    try:
-        citations = result["citations"]
-        if not isinstance(citations, list) or len(citations) > 3:
-            return False
-        references = [
-            (
-                citation,
-                UUID(citation["document_id"]),
-                UUID(citation["chunk_id"]),
-                UUID(citation["revision_id"]),
-            )
-            for citation in citations
-        ]
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return False
-    batch = published_batch(
+    references = source_references(result)
+    return published_batch(
         session,
         [revision for _, _, _, revision in references],
         document_ids=[document for _, document, _, _ in references],
         chunk_ids=[chunk for _, _, chunk, _ in references],
+        variant_ids=variant_ids,
     )
+
+
+def revalidate_sources(
+    session, result, *, variant_ids=(), format_version=1, discovery=None
+):
+    """Always acquire a fresh decision snapshot in the caller's transaction."""
+    try:
+        batch = result_evidence(session, result, variant_ids)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return _sources_valid(
+        result, batch, variant_ids, format_version=format_version, discovery=discovery
+    )
+
+
+def _sources_valid(result, batch, variant_ids=(), *, format_version=1, discovery=None):
+    """Pure validation; private to this transaction's finalization path."""
+    try:
+        references = source_references(result)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    citations = result["citations"]
+    if (
+        result.get("requires_review") is not True
+        or not isinstance(result.get("language"), str)
+        or result.get("language") not in LANGUAGES
+        or format_version not in (1, 2)
+    ):
+        return False
+    canonical = (
+        format_version == 2 and result.get("outcome") == "answer" and bool(citations)
+    )
+    if (
+        format_version == 2
+        and result.get("outcome") == "answer"
+        and isinstance(discovery, dict)
+        and (
+            result["language"] != discovery["response_language"]
+            or discovery["intent"]
+            in {
+                "complaint",
+                "sensitive",
+                "unsupported",
+                "availability",
+                "order",
+                "refund",
+            }
+            or "damaged_coating"
+            in discovery["preferences"].get("constraints", {}).get("value", [])
+        )
+    ):
+        return False
+    if canonical and result.get("claims_validated") is not True:
+        return False
+    scope = None
+    if canonical:
+        from app.services.evidence_context import DecisionContext
+
+        try:
+            scope = DecisionContext(discovery, batch)
+            if (
+                result["language"] != discovery["response_language"]
+                or result.get("requested_information") != scope.information
+                or result.get("requested_predicates") != scope.requested_predicates
+                or result.get("requirements") != sorted(scope.requirements)
+            ):
+                return False
+        except (KeyError, ValueError, TypeError):
+            return False
+    if not set(variant_ids).issubset(batch.valid_variants):
+        return False
+    canonical_sources = []
     for citation, document_id, chunk_id, revision_id in references:
         chunk = batch.chunks.get(chunk_id)
         revision = batch.revisions.get(revision_id)
@@ -229,11 +306,136 @@ def revalidate_sources(session, result):
             or citation["quote"] not in chunk.content
         ):
             return False
-    return True
+        if canonical:
+            from app.integrations.ai import Source
+
+            if not scope.applicable(revision):
+                return False
+
+            canonical_sources.append(
+                Source(
+                    str(document_id),
+                    str(chunk_id),
+                    revision.manifest["title"],
+                    chunk.content,
+                    content_hash(chunk.content),
+                    0,
+                    str(revision_id),
+                    revision.manifest_hash,
+                    tuple(
+                        f
+                        for f in revision.manifest.get("facts", [])
+                        if f.get("chunk_position")
+                        == chunk.position
+                        - min(
+                            c.position
+                            for c in batch.chunks.values()
+                            if c.revision_id == revision_id
+                        )
+                        and f.get("quote") in chunk.content
+                    ),
+                    revision.manifest["valid_from"],
+                    revision.manifest["valid_until"],
+                )
+            )
+    if canonical:
+        from app.integrations.conversation import ConversationDraft, FactualClaim
+        from app.services.fact_grounding import grounded_conversation_answer
+
+        try:
+            claims = []
+            for citation, source in zip(citations, canonical_sources, strict=True):
+                fact = next(
+                    f
+                    for f in source.facts
+                    if f["id"] == citation.get("fact_id")
+                    and f["quote"] == citation["quote"]
+                )
+                if not scope.fact_subject(
+                    batch.revisions[UUID(source.revision_id)], fact
+                ):
+                    return False
+                claims.append(
+                    FactualClaim(
+                        document_id=source.document_id,
+                        chunk_id=source.chunk_id,
+                        fact=fact,
+                    )
+                )
+            regenerated = grounded_conversation_answer(
+                ConversationDraft(
+                    outcome="answer",
+                    language=result["language"],
+                    answer_text="",
+                    citations=[],
+                    claims=claims,
+                ),
+                result["language"],
+                canonical_sources,
+                result["requested_information"],
+                requirements=result.get("requirements", []),
+                subjects=scope.subjects if scope.requirements else (),
+                requested_predicates=scope.requested_predicates,
+                comparison_subjects=scope.subjects if len(scope.variants) > 1 else (),
+            )
+            if len(scope.variants) > 1 and {
+                batch.revisions[UUID(s.revision_id)].variant_id
+                for s in canonical_sources
+            } != set(scope.variants):
+                return False
+            if (
+                regenerated["response"] != result.get("response")
+                or result.get("requires_review") is not True
+            ):
+                return False
+        except (KeyError, ValueError, TypeError, StopIteration, AIProviderError):
+            return False
+        return True
+    # Legacy compatibility is still validated, never a flag-controlled bypass.
+    if result.get("claims_validated") is not None:
+        return False
+    outcome, language = result.get("outcome"), result["language"]
+    if format_version == 1 and outcome == "answer" and citations:
+        expected = (
+            fallback("answer", language)["response"]
+            + "\n\n"
+            + "\n\n".join(c["quote"] for c in citations)
+        )
+        return result.get("response") == expected
+    if citations:
+        return False
+    if format_version == 2 and outcome == "answer":
+        from app.services.conversation_discovery import conversational_message
+
+        return any(
+            result.get("response")
+            == conversational_message(kind, language, "answer")["response"]
+            for kind in ("greeting", "closing")
+        )
+    if outcome in {
+        "clarification_required",
+        "human_handoff",
+        "insufficient_knowledge",
+        "provider_error",
+    }:
+        if result.get("response") == fallback(outcome, language)["response"]:
+            return True
+        if format_version == 2 and outcome == "clarification_required":
+            from app.services.conversation_discovery import conversational_message
+
+            return any(
+                result.get("response")
+                == conversational_message(kind, language)["response"]
+                for kind in ("size", "product", "coating", "market", "conflict")
+            )
+    return False
 
 
 def eligible_for_review(session, job):
     """Caller owns the decision transaction. Acquire source, conversation, then claim."""
+    from app.services.conversation_discovery import state_variants
+    from app.services.discovery_integrity import requires_discovery, valid_stored_state
+
     source = session.scalar(
         select(Message)
         .join(AIProcessing, AIProcessing.source_message_id == Message.id)
@@ -247,6 +449,68 @@ def eligible_for_review(session, job):
     job = session.get(
         AIProcessing, job.id, with_for_update={"read": True}, populate_existing=True
     )
+    if job is None or job.status != "completed":
+        return False
+    if not isinstance(job.result, dict):
+        return False
+    if job.format_version == 2:
+        if (
+            not valid_stored_state(session, conversation)
+            or job.discovery_version is None
+        ):
+            return False
+        metadata = job.understanding
+        if metadata is not None and (
+            not isinstance(metadata, dict) or metadata.get("schema_version") != 2
+        ):
+            return False
+        if job.outcome == "answer":
+            if not isinstance(conversation.discovery_state, dict):
+                return False
+            if job.result.get("citations") and job.result.get("requirements") != sorted(
+                set(
+                    conversation.discovery_state["preferences"]
+                    .get("constraints", {})
+                    .get("value", [])
+                )
+                & {"induction_required", "dishwasher_required"}
+            ):
+                return False
+            if (
+                not metadata
+                or not conversation.discovery_state
+                or metadata.get("discovery_state") != conversation.discovery_state
+                or conversation.discovery_state["source_message_id"] != str(source.id)
+            ):
+                return False
+            if not job.result.get("citations") and (
+                not isinstance(metadata.get("discovery"), dict)
+                or metadata["discovery"].get("action") not in {"greeting", "closing"}
+                or metadata.get("intent")
+                in {
+                    "complaint",
+                    "sensitive",
+                    "unsupported",
+                    "availability",
+                    "order",
+                    "refund",
+                }
+                or "damaged_coating"
+                in conversation.discovery_state["preferences"]
+                .get("constraints", {})
+                .get("value", [])
+            ):
+                return False
+    elif (
+        requires_discovery(session, conversation)
+        or job.discovery_version is not None
+        or job.understanding is not None
+        and (
+            not isinstance(job.understanding, dict)
+            or job.understanding.get("schema_version") not in (None, 1)
+        )
+    ):
+        return False
     return (
         job is not None
         and job.source_message_id == source.id
@@ -260,10 +524,23 @@ def eligible_for_review(session, job):
             "human_handoff",
         }
         and job.ownership_generation == conversation.ownership_generation
+        and (
+            job.discovery_version is None
+            or job.discovery_version == conversation.discovery_version
+        )
         and job.source_hash == content_hash(source.body)
         and current_source(session, conversation, source)
         and job.result is not None
-        and revalidate_sources(session, job.result)
+        and job.result.get("outcome") == job.outcome
+        and revalidate_sources(
+            session,
+            job.result,
+            variant_ids=state_variants(conversation.discovery_state)
+            if job.discovery_version is not None
+            else (),
+            format_version=job.format_version,
+            discovery=conversation.discovery_state if job.format_version == 2 else None,
+        )
     )
 
 
@@ -292,8 +569,30 @@ class InvalidInboundSource(ValueError):
     pass
 
 
-def process_message(engine, message_id, provider, retriever, *, before_claim=None):
-    """No automatic retry of an existing/stale job; no automatic customer-facing action."""
+def process_message(
+    engine, message_id, provider, retriever, *, before_claim=None, before_finalize=None
+):
+    """No automatic retry of an existing/stale job; no automatic customer-facing action.
+
+    before_claim(session, source) checks admission and, by default, finalization.
+    before_finalize(session, source, claim_id) replaces only that final check for
+    callers whose admission rules require the absence of a processing claim.
+    Both hooks run with the source locked before conversation/processing locks.
+    """
+    settings = get_settings()
+    from app.services.discovery_integrity import requires_discovery
+
+    conversation_mode = settings.ai_conversation_enabled
+    if conversation_mode and (
+        provider.name != "mock"
+        or settings.ai_provider != "mock"
+        or settings.ai_openai_enabled
+        or settings.ai_scheduling_enabled
+        or settings.whatsapp_outbound_enabled
+        or settings.ai_openai_synthetic_trial
+    ):
+        raise AIProviderError("configuration")
+    proposed_state = None
     with Session(engine) as session, session.begin():
         source = session.get(Message, message_id, with_for_update=True)
         if source is None or source.direction != "inbound":
@@ -307,7 +606,13 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         if existing:
             quarantine_expired(existing, session.scalar(select(func.now())))
             return view(session, existing)
+        if not conversation_mode and requires_discovery(session, conversation):
+            # Disabling the feature never downgrades an established conversation.
+            raise AIProviderError("configuration")
         preferred = source.conversation.identity.customer.preferred_language
+        base_version = conversation.discovery_version
+        generation = conversation.ownership_generation
+        previous = deepcopy(conversation.discovery_state) if conversation_mode else None
         context = build_context(session, source) if len(source.body) <= 4000 else []
         job = AIProcessing(
             ownership_generation=conversation.ownership_generation,
@@ -317,9 +622,23 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
             status="running",
             provider=provider.name,
             model=provider.model,
+            discovery_version=base_version if conversation_mode else None,
+            format_version=2 if conversation_mode else 1,
         )
         session.add(job)
         session.flush()
+        if conversation_mode:
+            from app.services.discovery_integrity import valid_stored_state
+
+            if not valid_stored_state(session, conversation):
+                job.status, job.outcome, job.error_code = (
+                    "failed",
+                    "provider_error",
+                    "invalid_discovery_state",
+                )
+                job.result = fallback("provider_error", "en")
+                job.finished_at = session.scalar(select(func.clock_timestamp()))
+                return view(session, job)
         if not current_source(session, conversation, source):
             job.status = "completed"
             job.error_code = "superseded"
@@ -329,11 +648,35 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         identifier, source_hash = job.id, job.source_hash
     # Durable claim precedes all external calls. No DB transaction spans provider I/O.
     language = preferred if preferred in LANGUAGES else "en"
+    if (
+        conversation_mode
+        and previous
+        and previous.get("ownership_generation") == generation
+        and previous.get("response_language") in LANGUAGES
+    ):
+        language = previous["response_language"]
     decision_metadata = None
     usage, error_code = {}, None
     try:
         if not context:
             result = fallback("clarification_required", language)
+        elif conversation_mode:
+            from app.services.conversation_discovery import execute_turn
+
+            result, proposed_state, usage, decision_metadata = execute_turn(
+                engine,
+                provider,
+                retriever,
+                context,
+                preferred,
+                previous,
+                message_id,
+                source_hash,
+                generation,
+                base_version,
+                settings.ai_knowledge_market,
+            )
+            language = result["language"]
         else:
             analysis = provider.analyze(context, preferred)
             understanding = Understanding.model_validate(analysis.value)
@@ -374,6 +717,8 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
                         composed.value, language, retrieved.sources
                     )
     except AIProviderError as exc:
+        if getattr(exc, "response_language", None) in LANGUAGES:
+            language = exc.response_language
         codes = {
             "configuration",
             "authentication",
@@ -395,7 +740,16 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
         error_code, result = "invalid_response", fallback("provider_error", language)
     with Session(engine) as session, session.begin():
         current = session.get(Message, message_id, with_for_update={"read": True})
-        conversation = lock_conversation(session, current.conversation_id)
+        if current is not None:
+            if before_finalize is not None:
+                # Admission and finalization can have different claim requirements.
+                before_finalize(session, current, identifier)
+            elif before_claim is not None:
+                # Existing ownership verifiers must still fence finalization.
+                before_claim(session, current)
+        conversation = (
+            lock_conversation(session, current.conversation_id) if current else None
+        )
         job = session.get(AIProcessing, identifier, with_for_update=True)
         if job.status != "running":
             return view(
@@ -405,11 +759,100 @@ def process_message(engine, message_id, provider, retriever, *, before_claim=Non
             error_code, result = "source_changed", fallback("provider_error", language)
         elif (
             job.ownership_generation != conversation.ownership_generation
+            or (conversation_mode and conversation.discovery_version != base_version)
+            or (not conversation_mode and requires_discovery(session, conversation))
             or not current_source(session, conversation, current)
         ):
             error_code = "superseded"
-        elif not revalidate_sources(session, result):
-            result = fallback("insufficient_knowledge", language)
+        elif conversation_mode and not valid_stored_state(session, conversation):
+            error_code, result = (
+                "invalid_discovery_state",
+                fallback("provider_error", language),
+            )
+        else:
+            from app.services.conversation_discovery import state_variants
+            from app.services.discovery_integrity import valid_proposed_state
+
+            if proposed_state is not None and (
+                not isinstance(proposed_state, dict)
+                or proposed_state.get("source_message_id") != str(current.id)
+                or proposed_state.get("source_hash") != source_hash
+                or proposed_state.get("ownership_generation") != generation
+                or not valid_proposed_state(
+                    session, conversation, proposed_state, base_version + 1
+                )
+            ):
+                error_code, result = (
+                    "invalid_discovery_proposal",
+                    fallback("provider_error", language),
+                )
+                proposed_state, decision_metadata = None, None
+
+            candidates = state_variants(proposed_state)
+            previous_candidates = (
+                state_variants(conversation.discovery_state)
+                if conversation_mode
+                else set()
+            )
+            batch = result_evidence(session, result, candidates | previous_candidates)
+            if not _sources_valid(
+                result,
+                batch,
+                format_version=job.format_version,
+                discovery=proposed_state,
+            ):
+                result = fallback("insufficient_knowledge", language)
+            if proposed_state is not None and not candidates.issubset(
+                batch.valid_variants
+            ):
+                # Preserve the explicit switch as unresolved, never resurrect the
+                # previous product after invalidation of its replacement.
+                proposed_state.update(
+                    selected_variant_id=None,
+                    selected_product_id=None,
+                    product_family_id=None,
+                    category_id=None,
+                    candidate_variants=[],
+                    comparison_variants=[],
+                    pending_clarification="product",
+                )
+                result = fallback("insufficient_knowledge", language)
+            if proposed_state is not None:
+                try:
+                    # Locks were acquired before this savepoint and survive its
+                    # rollback: source, queue fence, conversation, processing.
+                    with session.begin_nested():
+                        conversation.discovery_state = proposed_state
+                        conversation.discovery_version = base_version + 1
+                        job.discovery_version = base_version + 1
+                        session.flush()
+                except DBAPIError as exc:
+                    if (
+                        getattr(exc.orig, "sqlstate", None) != "BD001"
+                        or getattr(
+                            getattr(exc.orig, "diag", None), "constraint_name", None
+                        )
+                        != "discovery_proposal"
+                    ):
+                        raise
+                    # Only the frozen discovery guard's rejection is recoverable.
+                    # Operational/commit failures retain the existing uncertainty policy.
+                    session.refresh(conversation)
+                    session.refresh(job)
+                    if job.status != "running":
+                        return view(session, job)
+                    if (
+                        job.ownership_generation != conversation.ownership_generation
+                        or conversation.discovery_version != base_version
+                        or not current_source(session, conversation, current)
+                    ):
+                        error_code = "superseded"
+                    else:
+                        error_code = "invalid_discovery_proposal"
+                    result, decision_metadata = (
+                        fallback("provider_error", language),
+                        None,
+                    )
         job.understanding = decision_metadata
         job.result, job.outcome, job.usage, job.error_code = (
             result,
