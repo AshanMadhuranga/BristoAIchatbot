@@ -211,6 +211,20 @@ class PgvectorRetriever:
                         score,
                         str(chunk.revision_id),
                         revision.manifest_hash,
+                        tuple(
+                            fact
+                            for fact in revision.manifest.get("facts", [])
+                            if fact.get("quote") in chunk.content
+                            and fact.get("chunk_position")
+                            == chunk.position
+                            - min(
+                                c.position
+                                for c in batch.chunks.values()
+                                if c.revision_id == revision.id
+                            )
+                        ),
+                        revision.manifest["valid_from"],
+                        revision.manifest["valid_until"],
                     )
                 )
                 if len(sources) == 3:
