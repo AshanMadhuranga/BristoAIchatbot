@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select, text
@@ -106,6 +106,7 @@ def create_revision(
     provenance,
     reason,
     conflict=False,
+    facts=None,
 ):
     validate_review(session, actor, reason)
     doc = lock_document(session, document_id)
@@ -172,6 +173,73 @@ def create_revision(
         "provenance": provenance,
         "conflict": bool(conflict),
     }
+    if facts is not None:
+        from app.services.fact_grounding import validate_fact
+
+        approved_facts = [validate_fact(fact) for fact in facts]
+        if len(approved_facts) > 30 or len({fact.id for fact in approved_facts}) != len(
+            approved_facts
+        ):
+            raise ValueError("Bounded unique fact identifiers required")
+        subject = (
+            session.get(ProductVariant, variant_id).sku
+            if variant_id
+            else session.get(Product, product_id).sku
+            if product_id
+            else "general"
+        )
+        for fact in approved_facts:
+            if (
+                fact.subject != subject
+                or fact.chunk_position >= len(contents)
+                or fact.quote not in contents[fact.chunk_position]
+            ):
+                raise ValueError("Fact scope or evidence mismatch")
+            kinds_by_predicate = {
+                "size_cm": {"product"},
+                "coating": {"product"},
+                "warranty_months": {"warranty"},
+                "price": {"product"},
+                "returns_days": {"returns"},
+                "delivery_available": {"delivery"},
+                "care": {"care", "instructions"},
+                "cooking": {"cooking"},
+                "induction_compatible": {"product", "instructions"},
+                "dishwasher_safe": {"product", "care", "instructions"},
+            }
+            if kind not in kinds_by_predicate[fact.predicate]:
+                raise ValueError("Canonical fact kind mismatch")
+            if (
+                fact.predicate
+                in {
+                    "price",
+                    "size_cm",
+                    "coating",
+                    "induction_compatible",
+                    "dishwasher_safe",
+                }
+                and not variant_id
+            ):
+                raise ValueError("Variant-specific canonical fact required")
+            if variant_id and (
+                (
+                    fact.predicate == "size_cm"
+                    and float(fact.value) != float(variant.size_cm)
+                )
+                or (
+                    fact.predicate == "coating"
+                    and fact.value.casefold() != variant.coating.casefold()
+                )
+            ):
+                raise ValueError("Canonical fact differs from approved variant")
+            if fact.predicate in {"induction_compatible", "dishwasher_safe"} and (
+                type(variant.attributes.get(fact.predicate)) is not bool
+                or variant.attributes[fact.predicate] != (fact.value == "true")
+            ):
+                raise ValueError(
+                    "Compatibility fact requires an approved matching attribute"
+                )
+        manifest["facts"] = [fact.model_dump() for fact in approved_facts]
     revision = KnowledgeRevision(
         document_id=doc.id,
         manifest=manifest,
@@ -304,9 +372,14 @@ class EvidenceBatch:
     chunks: dict
     valid_revisions: frozenset
     checked_at: datetime | None
+    valid_variants: frozenset = frozenset()
+    variants: dict = field(default_factory=dict)
+    products: dict = field(default_factory=dict)
 
 
-def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
+def published_batch(
+    session, revision_ids, *, document_ids=(), chunk_ids=(), variant_ids=()
+):
     """Lock bounded caller evidence: all documents (UUID order), then all variants.
 
     Normal writers own one document or variant per transaction. Never acquire a
@@ -328,7 +401,7 @@ def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
     )
     ids.update(row.revision_id for row in links if row.revision_id)
     docs.update(row.document_id for row in links)
-    if not ids:
+    if not ids and not variant_ids:
         return EvidenceBatch({}, {}, {}, frozenset(), None)
     bindings = {
         row.id: (row.document_id, row.variant_id)
@@ -343,7 +416,9 @@ def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
     docs.update(document for document, _ in bindings.values())
     for identifier in sorted(docs, key=str):
         evidence_lock(session, identifier, shared=True)
-    variants = {variant for _, variant in bindings.values() if variant}
+    variants = {variant for _, variant in bindings.values() if variant} | set(
+        variant_ids
+    )
     for identifier in sorted(variants, key=str):
         catalogue_lock(session, identifier)
 
@@ -373,7 +448,15 @@ def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
             KnowledgePublication, KnowledgePublication.document_id.in_(docs)
         )
     }
-    fresh(ProductVariant, ProductVariant.id.in_(variants))
+    variant_rows = {
+        row.id: row for row in fresh(ProductVariant, ProductVariant.id.in_(variants))
+    }
+    products = {
+        row.id: row
+        for row in fresh(
+            Product, Product.id.in_({v.product_id for v in variant_rows.values()})
+        )
+    }
     storage_ids = {row.storage_id for row in documents.values() if row.storage_id}
     storage = {
         row.id: row for row in fresh(StorageObject, StorageObject.id.in_(storage_ids))
@@ -387,6 +470,13 @@ def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
         and intact(session, revision, catalogue_locked=True)
         for identifier, revision in revisions.items()
     }
+    from app.services.product_catalog import variant_eligible
+
+    valid_variants = frozenset(
+        identifier
+        for identifier in variants
+        if variant_eligible(session, variant_rows.get(identifier))
+    )
     now = session.scalar(select(func.clock_timestamp()))
     # No further locks or database reads after this sample.
     valid = set()
@@ -409,7 +499,16 @@ def published_batch(session, revision_ids, *, document_ids=(), chunk_ids=()):
             and _ready_at(revision, grouped.get(identifier, []), now)
         ):
             valid.add(identifier)
-    return EvidenceBatch(documents, revisions, chunks, frozenset(valid), now)
+    return EvidenceBatch(
+        documents,
+        revisions,
+        chunks,
+        frozenset(valid),
+        now,
+        valid_variants,
+        variant_rows,
+        products,
+    )
 
 
 def transition_revision(
