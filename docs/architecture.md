@@ -28,3 +28,17 @@ Database/storage errors return generic responses without serializing SQL paramet
 Cloud deployment remains a future requirement: Docker-containerized backend on cloud hosting, browser-based staff access, Bristo-owned Supabase PostgreSQL and private Storage, TLS, least-privilege application and migration roles, monitored job processing, backups and restore drills. Migrate via reviewed Alembic upgrades and verified data/object checksum transfer, then staged cutover with rollback. Production requires real authentication/RBAC, audit immutability, retention rules, scanning and monitoring; development credentials and fixtures must not migrate.
 
 Technical handover must include architecture/schema ownership, deployment/runbooks, credential rotation, backup restore evidence, alerts and escalation contacts, dependency maintenance cadence and Bristo-owned accounts. None of these future services has been connected or deployed.
+
+## Milestone 4.4 conversation extension
+
+See [Multilingual Conversation Intelligence](multilingual-conversation.md) for
+the opt-in manual discovery state, approval-bound canonical claims and
+transaction-scoped review checks. The default provider, scheduling and outbound
+behavior remains unchanged. Native-speaker and real-provider evaluation is deferred
+to Milestone 4.5.
+
+Business-flow corrections add explicit requirement operations, committed requested
+fact coverage, comparison continuity, approved English-fact fallback and language
+continuity on provider failure. Revision `a31d8e20c647` extends the frozen discovery
+JSON contract without columns, record rewrites or privilege changes. See the
+milestone document for the contracts, migration boundary and validation results.
