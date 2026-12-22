@@ -81,6 +81,7 @@ class ProductResolution:
     category_id: object | None
     outcome: str
     reason: str
+    candidate_ids: tuple = ()
 
 
 def _contains(text, phrase):
@@ -238,9 +239,21 @@ def resolve_product(session, query, market, history=()):
             and (not coatings or normalize(v.coating) in coatings)
         ]
     if len(candidates) != 1:
-        return ProductResolution(None, None, None, "clarification_required", reason)
+        return ProductResolution(
+            None,
+            None,
+            None,
+            "clarification_required",
+            reason,
+            tuple(v.id for v in candidates),
+        )
     variant = candidates[0]
     product = session.get(Product, variant.product_id)
     return ProductResolution(
-        variant.id, product.id, product.category_id, "resolved", "verified_variant"
+        variant.id,
+        product.id,
+        product.category_id,
+        "resolved",
+        "verified_variant",
+        (variant.id,),
     )
