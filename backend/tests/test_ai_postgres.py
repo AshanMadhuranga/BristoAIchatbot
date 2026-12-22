@@ -560,6 +560,9 @@ def test_newer_inbound_during_analysis(databases):
                     direction="inbound",
                     body="FICTIONAL correction",
                     is_test_data=True,
+                    # Establish next-turn order independently of wall clock/UUID.
+                    created_at=original.created_at + timedelta(seconds=1),
+                    acceptance_sequence=(original.acceptance_sequence or 0) + 1,
                 )
             )
         return analyze(context, preferred)
