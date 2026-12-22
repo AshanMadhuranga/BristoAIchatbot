@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     whatsapp_outbound_enabled: bool = False
     whatsapp_test_recipients: list[str] = []
     ai_scheduling_enabled: bool = False
+    ai_conversation_enabled: bool = False
     ai_knowledge_market: str = "fictional"
     ai_provider: str = "mock"
     ai_openai_enabled: bool = False
