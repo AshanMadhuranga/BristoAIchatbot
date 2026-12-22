@@ -41,8 +41,11 @@ def validate_settings(settings):
         raise AIProviderError("configuration")
 
 
-def validate_fixture(session, source):
-    """Validate provenance without enabling AI or creating a processing record."""
+def validate_fixture(session, source, *, expected_claim_id=None):
+    """Check provenance and no claim, or exactly the invocation's finalizing claim.
+
+    This validation never enables AI or creates a processing record.
+    """
     if source is None or source.direction != "inbound":
         raise AIProviderError("trial_data_rejected")
     # Parent locks prevent concurrent child inserts during the claim snapshot.
@@ -85,7 +88,7 @@ def validate_fixture(session, source):
         or session.scalar(
             select(AIProcessing.id).where(AIProcessing.source_message_id == source.id)
         )
-        is not None
+        != expected_claim_id
     ):
         raise AIProviderError("trial_data_rejected")
 
@@ -111,6 +114,16 @@ def run_trial(engine, message_id, settings, *, transport=None):
             }
         ]
 
+    def before_finalize(session, source, claim_id):
+        # Recheck all provenance while accepting only this invocation's claim.
+        # This never rearms the adapter's one-use HTTP authorization.
+        validate_fixture(session, source, expected_claim_id=claim_id)
+
     return process_message(
-        engine, message_id, provider, EmptyRetriever(), before_claim=before_claim
+        engine,
+        message_id,
+        provider,
+        EmptyRetriever(),
+        before_claim=before_claim,
+        before_finalize=before_finalize,
     )
