@@ -88,6 +88,34 @@ def webhook_database(engine, monkeypatch):  # noqa: F811
             variant_revision = importlib.util.module_from_spec(variant_spec)
             variant_spec.loader.exec_module(variant_revision)
             variant_revision.install_guards(wrapper.driver_connection, schema)
+            discovery_spec = importlib.util.spec_from_file_location(
+                "discovery_revision",
+                "migrations/versions/d64b218af903_conversation_discovery.py",
+            )
+            discovery_revision = importlib.util.module_from_spec(discovery_spec)
+            discovery_spec.loader.exec_module(discovery_revision)
+            discovery_revision.install_guards(wrapper.driver_connection, schema)
+            integrity_spec = importlib.util.spec_from_file_location(
+                "discovery_integrity_revision",
+                "migrations/versions/e17c6a42b905_discovery_integrity.py",
+            )
+            integrity_revision = importlib.util.module_from_spec(integrity_spec)
+            integrity_spec.loader.exec_module(integrity_revision)
+            integrity_revision.install_guards(wrapper.driver_connection, schema)
+            claim_spec = importlib.util.spec_from_file_location(
+                "processing_context_revision",
+                "migrations/versions/f29b7c103ae6_processing_context.py",
+            )
+            claim_revision = importlib.util.module_from_spec(claim_spec)
+            claim_spec.loader.exec_module(claim_revision)
+            claim_revision.install_guards(wrapper.driver_connection, schema)
+            coverage_spec = importlib.util.spec_from_file_location(
+                "coverage_revision",
+                "migrations/versions/a31d8e20c647_requested_fact_coverage.py",
+            )
+            coverage_revision = importlib.util.module_from_spec(coverage_spec)
+            coverage_spec.loader.exec_module(coverage_revision)
+            coverage_revision.install_contract(wrapper.driver_connection, schema)
             wrapper.driver_connection.commit()
         runtime_url = os.environ.get("TEST_RUNTIME_DATABASE_URL")
         if runtime_url:
