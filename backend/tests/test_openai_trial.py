@@ -2,6 +2,7 @@
 
 import json
 from unittest.mock import Mock
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -37,6 +38,68 @@ def test_offline_fixture_validator_rejects_invalid_source(source):
     with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
         validate_fixture(session, source)
     assert session.mock_calls == []
+
+
+@pytest.mark.parametrize("defect", ["body", "customer", "history"])
+def test_trial_revalidates_fixture_after_analysis(databases, defect):  # noqa: F811
+    runtime, _ = databases
+    message_id = fixture_message(runtime)
+
+    def handler(request):
+        with Session(runtime) as session, session.begin():
+            message = session.get(Message, message_id)
+            if defect == "body":
+                message.body = "Changed fictional input"
+            elif defect == "customer":
+                message.conversation.identity.customer.display_name = "Changed fixture"
+            else:
+                session.add(
+                    Message(
+                        conversation_id=message.conversation_id,
+                        direction="inbound",
+                        body=FIXTURE_TEXT,
+                        is_test_data=True,
+                    )
+                )
+        return httpx.Response(200, json=response())
+
+    requests = Mock(side_effect=handler)
+    with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
+        run_trial(
+            runtime, message_id, trial_settings(),
+            transport=httpx.MockTransport(requests),
+        )
+    assert requests.call_count == 1
+    with Session(runtime) as session:
+        job = session.scalars(select(AIProcessing)).one()
+        assert job.status == "running"
+        assert job.result is None
+        assert session.scalar(select(func.count()).select_from(WhatsAppOutbound)) == 0
+    with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
+        run_trial(
+            runtime, message_id, trial_settings(),
+            transport=httpx.MockTransport(requests),
+        )
+    assert requests.call_count == 1
+
+
+def test_trial_finalization_requires_exact_existing_claim(databases):  # noqa: F811
+    runtime, _ = databases
+    message_id = fixture_message(runtime)
+    with Session(runtime) as session, session.begin():
+        source = session.get(Message, message_id, with_for_update=True)
+        with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
+            validate_fixture(session, source, expected_claim_id=uuid4())
+    run_trial(
+        runtime, message_id, trial_settings(),
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response())),
+    )
+    with Session(runtime) as session, session.begin():
+        source = session.get(Message, message_id, with_for_update=True)
+        with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
+            validate_fixture(session, source, expected_claim_id=uuid4())
+        with pytest.raises(AIProviderError, match="^trial_data_rejected$"):
+            validate_fixture(session, source)
 
 
 def test_trial_default_is_disabled():
