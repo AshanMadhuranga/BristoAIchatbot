@@ -40,6 +40,39 @@ def grant_runtime(connection, schema="public"):
     from app.services.knowledge_security import validate_runtime
 
     validate_runtime(connection, schema)
+    has_format = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=%s AND table_name='ai_processing' AND column_name='format_version')",
+        (schema,),
+    ).fetchone()[0]
+    if has_format:
+        enabled = connection.execute(
+            """SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=%s AND t.tgname IN ('guard_discovery','guard_processing_format','guard_processing_source') AND t.tgenabled='O'""",
+            (schema,),
+        ).fetchone()[0]
+        if enabled != 3:
+            raise RuntimeError(
+                "Discovery integrity migration required before runtime provisioning"
+            )
+        policy = connection.execute(
+            "SELECT coalesce(proconfig @> ARRAY['bristo.processing_policy=2'],false) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname='guard_processing_format' AND p.pronargs=0",
+            (schema,),
+        ).fetchone()
+        if not policy or not policy[0]:
+            raise RuntimeError(
+                "Processing claim migration required before runtime provisioning"
+            )
+        for name, args in (
+            ("discovery_json_matches", "jsonb,jsonb,integer"),
+            ("discovery_state_valid", "jsonb,uuid,text"),
+        ):
+            connection.execute(
+                sql.SQL("GRANT EXECUTE ON FUNCTION {}.{}({}) TO {}").format(
+                    sql.Identifier(schema),
+                    sql.Identifier(name),
+                    sql.SQL(args),
+                    sql.Identifier(ROLE),
+                )
+            )
     if schema != "public" and not schema.startswith("webhook_test_"):
         raise ValueError("Unexpected schema")
     connection.execute(
@@ -54,6 +87,14 @@ def grant_runtime(connection, schema="public"):
         if not exists:
             continue
         rights = "SELECT, INSERT, UPDATE" if table in WRITE_TABLES else "SELECT"
+        if table in {"ai_processing", "conversations", "messages"}:
+            connection.execute(
+                sql.SQL(
+                    "REVOKE DELETE,TRUNCATE,TRIGGER ON {}.{} FROM PUBLIC,{}"
+                ).format(
+                    sql.Identifier(schema), sql.Identifier(table), sql.Identifier(ROLE)
+                )
+            )
         if table == "storage_objects":
             connection.execute(
                 sql.SQL("REVOKE TRUNCATE ON {}.{} FROM PUBLIC, {}").format(
