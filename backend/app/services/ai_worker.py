@@ -133,6 +133,7 @@ def drain(engine, limit=10):
         or settings.ai_openai_enabled
         or settings.whatsapp_outbound_enabled
         or settings.ai_openai_synthetic_trial
+        or settings.ai_conversation_enabled
     ):
         raise ValueError("Scheduled processing requires isolated mock-only settings")
     processed = 0
