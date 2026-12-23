@@ -3,6 +3,9 @@
 Milestone 4.5A offline preparation:
 [isolated evaluation environment and fictional knowledge](docs/m45a-evaluation-environment.md).
 
+Milestone 4.5B offline simulator:
+[interactive fictional chat, scripted evaluation and reports](docs/m45b-chat-simulator.md).
+
 Current Milestone 4.4 execution guidance and dated acceptance history:
 [stabilization and guarded Windows validation](docs/m44-stabilization.md).
 
