@@ -1,0 +1,20 @@
+name: bristo-m45-eval
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    pull_policy: never
+    environment:
+      POSTGRES_USER: bristo_eval_owner
+      POSTGRES_PASSWORD: ${BRISTO_EVAL_POSTGRES_PASSWORD:?provide a separate evaluation password}
+      POSTGRES_DB: bristo_m45_eval
+    ports:
+      - "127.0.0.1:5545:5432"
+    volumes:
+      - m45_eval_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bristo_eval_owner -d bristo_m45_eval"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  m45_eval_data:
