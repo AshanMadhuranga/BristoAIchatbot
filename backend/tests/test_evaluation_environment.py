@@ -404,6 +404,275 @@ def test_offline_fictional_customer_journey(evaluation_database, monkeypatch, jo
         get_settings.cache_clear()
 
 
+@pytest.fixture
+def simulator_factory(evaluation_database, monkeypatch):
+    from app.evaluation.simulator import Simulator
+
+    monkeypatch.setenv("AI_CONVERSATION_ENABLED", "true")
+    monkeypatch.setenv("AI_KNOWLEDGE_MARKET", "LK")
+    get_settings.cache_clear()
+    settings, _, _ = evaluation_database
+    instances = []
+
+    def create(limits=None):
+        simulator = Simulator(settings, limits)
+        instances.append(simulator)
+        return simulator
+
+    try:
+        yield create
+    finally:
+        for simulator in instances:
+            simulator.end(interrupted=True)
+            simulator.close()
+        get_settings.cache_clear()
+
+
+def test_simulator_executes_all_journeys_through_real_services(simulator_factory):
+    from app.evaluation.simulator_reporting import report
+
+    simulator = simulator_factory()
+    simulator.scripted()
+    payload = report(simulator)
+    assert len(simulator.rows) == 45
+    assert len(simulator.conversations) == 19
+    assert all(all(row["checks"].values()) for row in simulator.rows)
+    assert all(row["state_continuity"] and row["analysis_completed"] for row in simulator.rows)
+    assert all(row["eligible_for_review"] and row["requires_review"] for row in simulator.rows)
+    assert payload["summary"]["failed_turns"] == 0
+    assert payload["summary"]["expected_mismatches"] == 0
+    assert payload["summary"]["incomplete_conversations"] == 0
+    assert payload["summary"]["unstarted_scripted_journeys"] == 0
+    assert payload["accounting"]["calls"]["analysis"] == 45
+    assert payload["accounting"]["actual_paid_cost"] == 0
+    with Session(simulator.runtime) as session:
+        ids = [UUID(c["id"]) for c in simulator.conversations]
+        assert set(session.scalars(select(Message.direction).where(Message.conversation_id.in_(ids)))) == {"inbound"}
+        assert session.scalar(select(func.count()).select_from(WhatsAppOutbound)) == 0
+        assert session.scalar(select(func.count()).select_from(IntegrationJob)) == 0
+
+
+def test_simulator_manual_corrections_requirements_and_reset(simulator_factory):
+    simulator = simulator_factory()
+    first = simulator.start()
+    row = simulator.turn("TEST-NF-24 warranty")
+    assert row["sku"] == "TEST-NF-24" and row["outcome"] == "answer"
+    row = simulator.turn("28cm price")
+    assert row["sku"] == "TEST-NF-28" and row["outcome"] == "answer"
+    row = simulator.turn("I need induction")
+    assert row["state"]["preferences"]["constraints"]["value"] == ["induction_required"]
+    row = simulator.turn("warranty")
+    assert row["state"]["preferences"]["constraints"]["value"] == ["induction_required"]
+    row = simulator.turn("remove induction")
+    assert row["state"]["preferences"]["constraints"]["value"] == []
+    row = simulator.turn("compare TEST-NF-24 and TEST-CF-26")
+    assert set(row["state"]["comparison_variants"]) == {str(identifier("TEST-NF-24")), str(identifier("TEST-CF-26"))}
+    assert row["delivery"] == "unsent"
+    simulator.reset()
+    assert simulator.active["id"] != first["id"]
+    assert simulator.inspect()["state"] is None
+    simulator.end()
+    with pytest.raises(ValueError, match="Start"):
+        simulator.turn("hello")
+
+
+def test_simulator_failure_preserves_language_and_allows_next_turn(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    row = simulator.turn("TEST-NF-24 warranty", explicit_language="si")
+    assert row["response_language"] == "si"
+    old = simulator.inspect()["state"]
+    row = simulator.turn("price", failure="timeout")
+    assert row["error_code"] == "timeout" and row["response_language"] == "si"
+    assert row["detected_language"] is None and row["intent"] is None
+    assert row["state_continuity"] and not row["analysis_completed"]
+    assert simulator.inspect()["state"] == old
+    row = simulator.turn("28cm price")
+    assert row["error_code"] is None and row["sku"] == "TEST-NF-28"
+    assert row["response_language"] == "si" and row["eligible_for_review"]
+
+
+def test_simulator_budget_exhaustion_stops_new_messages(simulator_factory):
+    from app.evaluation.simulator_limits import LimitReached, Limits
+
+    simulator = simulator_factory(Limits(requests=1))
+    simulator.start()
+    row = simulator.turn("TEST-NF-24 warranty")
+    assert row["outcome"] == "provider_error" and row["accounting"]["stopped"]
+    assert simulator.meter.calls == {"analysis": 1, "generation": 0, "embedding": 0}
+    with pytest.raises(LimitReached):
+        simulator.turn("28cm price")
+    with Session(simulator.runtime) as session:
+        assert session.scalar(select(func.count()).select_from(Message).where(Message.conversation_id == UUID(simulator.active["id"]))) == 1
+
+
+def test_simulator_terminal_commands_and_sanitized_export(simulator_factory, tmp_path):
+    import json
+
+    from app.evaluation.simulator_cli import terminal
+
+    simulator = simulator_factory()
+    semantic = understanding({"delta": {"action": "follow_up", "requested_information": "delivery"}}, "en").model_dump_json()
+    new_topic = understanding({"delta": {"action": "new_topic", "requested_information": "delivery"}}, "en").model_dump_json()
+    commands = iter(["/help", "/start", "/language ta", "TEST-NF-24 warranty", "/semantic " + semantic, "Fictional operator-interpreted question", "/semantic " + new_topic, "New fictional delivery topic", "/fail rate_limit", "price", "/history", "/inspect", "/report", "/export", "/end", "/reset", "hello", "/exit"])
+    output = []
+    paths = terminal(simulator, tmp_path, read=lambda _: next(commands), write=output.append)
+    assert any("OFFLINE MOCK" in text for text in output)
+    assert any("TEST-NF-24 warranty" in text for text in output)
+    assert all(path.exists() for path in paths)
+    payload = json.loads(paths[0].read_text(encoding="utf-8"))
+    assert payload["turns"][0]["response_language"] == "ta"
+    assert payload["turns"][1]["outcome"] == "answer"
+    assert payload["turns"][2]["outcome"] == "insufficient_knowledge"
+    assert payload["turns"][2]["state"]["selected_variant_id"] is None
+    assert payload["turns"][3]["error_code"] == "rate_limited"
+    assert payload["turns"][-1]["response_language"] == "en"
+    assert all("message" not in row and "draft" not in row for row in payload["turns"])
+    assert simulator.active is None
+
+
+@pytest.mark.parametrize("mode", ["manual", "scripted"])
+def test_simulator_cli_launches_offline(evaluation_database, tmp_path, mode):
+    import json
+    import subprocess
+    import sys
+
+    result = subprocess.run([sys.executable, "-m", "app.evaluation.simulator_cli", mode, "--fictional-only", "--output-dir", str(tmp_path)], input="/start\n/language ta\nTEST-NF-24 விலை\n/end\n/exit\n", capture_output=True, text=True, encoding="utf-8", timeout=180, check=False)
+    assert result.returncode == 0, "Offline simulator CLI failed"
+    assert "OFFLINE MOCK" in result.stdout
+    paths = list(tmp_path.glob("*.json"))
+    assert len(paths) == 1 and len(list(tmp_path.glob("*.csv"))) == 1
+    payload = json.loads(paths[0].read_text(encoding="utf-8"))
+    assert payload["summary"]["turns"] == (45 if mode == "scripted" else 1)
+    assert payload["summary"]["failed_turns"] == 0
+    assert payload["summary"]["expected_mismatches"] == 0
+    if mode == "manual":
+        assert payload["turns"][0]["response_language"] == "ta"
+
+
+@pytest.mark.parametrize("message", ["", " " * 5, "x" * 1001, "bad\x1b[31m"])
+def test_simulator_rejects_invalid_input_before_persistence(simulator_factory, message):
+    simulator = simulator_factory()
+    simulator.start()
+    with pytest.raises(ValueError, match="characters"):
+        simulator.turn(message)
+    assert simulator.rows == [] and simulator.meter.calls["analysis"] == 0
+
+
+@pytest.mark.parametrize("message", [
+    "TEST-NF-24 28cm price", "TEST-NF-24 oven temperature specifications",
+    "TEST-NF-24 price and warranty", "TEST-NF-24 ceramic coating warranty",
+    "24cm or 28cm warranty", "TEST-NF-24 and TEST-CF-26 warranty",
+    "remove induction but add dishwasher", "TEST-NF-24 weight specifications",
+])
+def test_conservative_manual_clarification_preserves_committed_state(simulator_factory, message):
+    simulator = simulator_factory()
+    simulator.start()
+    simulator.turn("TEST-NF-24 warranty", explicit_language="si")
+    before = simulator.inspect()
+    row = simulator.turn(message)
+    assert row["outcome"] == "clarification_required" and row["error_code"] is None
+    assert row["response_language"] == "si"
+    assert row["evidence"] == [] and row["requires_review"] and row["eligible_for_review"]
+    assert simulator.inspect()["state"] == before["state"]
+    assert simulator.inspect()["discovery_version"] == before["discovery_version"]
+    assert row["provider_calls"] == {"analysis": 1, "generation": 0, "embedding": 0}
+
+
+def test_requirement_negation_and_supported_specifications_through_runtime(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    simulator.turn("TEST-NF-24 warranty")
+    simulator.turn("I need induction")
+    row = simulator.turn("I do not want induction")
+    assert row["state"]["preferences"]["constraints"]["value"] == []
+    row = simulator.turn("warranty")
+    assert row["outcome"] == "answer"
+    row = simulator.turn("TEST-NF-24 size and coating specifications")
+    assert row["outcome"] == "answer" and len(row["evidence"]) == 2
+    assert row["state"]["requested_predicates"] == ["size_cm", "coating"]
+    assert row["eligible_for_review"] and row["delivery"] == "unsent"
+
+
+def test_all_documented_manual_examples_remain_usable(simulator_factory):
+    import re
+    from pathlib import Path
+
+    examples = re.findall(r"^\d+\. `([^`]+)`", Path("../docs/m45b-chat-simulator.md").read_text(encoding="utf-8"), re.MULTILINE)
+    assert len(examples) == 31
+    simulator = simulator_factory()
+    simulator.start()
+    expected = ["answer", "clarification_required", "answer", "answer", "answer", "answer", "answer", "human_handoff", "human_handoff", "answer", "human_handoff", "insufficient_knowledge"]
+    for message, outcome in zip(examples[:12], expected, strict=True):
+        row = simulator.turn(message)
+        assert row["outcome"] == outcome and row["error_code"] is None
+        assert row["requires_review"] and row["eligible_for_review"] and row["delivery"] == "unsent"
+    expected_rest = ["answer", "answer", "answer", "human_handoff", "human_handoff", "human_handoff", "human_handoff", "insufficient_knowledge", "insufficient_knowledge", "insufficient_knowledge", "insufficient_knowledge", "answer", "answer", "answer", "clarification_required", "answer", "answer", "answer", "answer"]
+    simulator.end()
+    for message, outcome in zip(examples[12:], expected_rest, strict=True):
+        simulator.start()
+        simulator.turn("TEST-NF-24 warranty")
+        row = simulator.turn(message)
+        assert row["outcome"] == outcome and row["error_code"] is None
+        assert row["requires_review"] and row["eligible_for_review"]
+        simulator.end()
+
+
+@pytest.mark.parametrize("boundary,completed,incomplete,unstarted", [("before", 0, 0, 19), ("between", 1, 0, 18), ("during", 0, 1, 18)])
+def test_scripted_plan_deadline_boundaries_with_real_processing(simulator_factory, monkeypatch, tmp_path, boundary, completed, incomplete, unstarted):
+    import csv
+    import json
+
+    from app.evaluation.simulator_limits import Limits
+    from app.evaluation.simulator_reporting import export, report
+
+    simulator = simulator_factory(Limits(seconds=10, turn_seconds=10))
+    now = [0.0]
+    simulator.meter.clock = lambda: now[0]
+    simulator.meter.started = simulator.meter.turn_started = 0.0
+    if boundary == "before":
+        now[0] = 11.0
+    elif boundary == "between":
+        original = simulator.end
+        def end(**kwargs):
+            original(**kwargs)
+            now[0] = 11.0
+        monkeypatch.setattr(simulator, "end", end)
+    else:
+        original = simulator.turn
+        def turn(*args, **kwargs):
+            row = original(*args, **kwargs)
+            now[0] = 11.0
+            return row
+        monkeypatch.setattr(simulator, "turn", turn)
+    simulator.scripted()
+    payload = report(simulator)
+    assert len(payload["planned_journeys"]) == 19
+    assert payload["summary"]["completed_scripted_journeys"] == completed
+    assert payload["summary"]["incomplete_scripted_journeys"] == incomplete
+    assert payload["summary"]["unstarted_scripted_journeys"] == unstarted
+    assert payload["accounting"]["stop_reason"] == "run_deadline"
+    if boundary == "before":
+        assert simulator.rows == [] and sum(simulator.meter.calls.values()) == 0
+    assert simulator.active is None
+    json_path, csv_path = export(simulator, tmp_path)
+    assert json.loads(json_path.read_text())["summary"] == payload["summary"]
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        summary = next(csv.DictReader(stream))
+    assert json.loads(summary["summary"]) == payload["summary"]
+    assert json.loads(summary["accounting"])["stop_reason"] == "run_deadline"
+
+
+def test_explicit_semantic_input_still_uses_full_contract(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    analysis = understanding({"delta": {"sku": "TEST-NF-24", "size_cm": 28.0, "requested_information": "price"}}, "en")
+    row = simulator.turn("TEST-NF-24 28cm price", analysis=analysis)
+    assert row["outcome"] == "clarification_required"
+    assert row["state"]["preferences"]["product"]["value"] == "TEST-NF-24"
+    assert row["state"]["preferences"]["size"]["value"] == 28.0
+
+
 def recovery_snapshot(owner, doc_id):
     """Capture immutable evidence plus existing audit events, not status changes."""
     with Session(owner) as session:
