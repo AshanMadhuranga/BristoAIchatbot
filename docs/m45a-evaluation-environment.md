@@ -2,7 +2,8 @@
 
 This phase implements database/data preparation and scripted mock validation only.
 There is no interactive chat simulator, real-provider authorization or paid
-evaluation runner. Milestones 4.5B and 4.5C are not implemented.
+evaluation runner within the original 4.5A scope. The subsequent offline simulator
+is documented in [Milestone 4.5B](m45b-chat-simulator.md); 4.5C remains unimplemented.
 
 ## Isolation and configuration
 
