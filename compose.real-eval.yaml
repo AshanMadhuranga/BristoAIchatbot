@@ -1,0 +1,20 @@
+name: bristo-m45c-real-eval
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    pull_policy: never
+    environment:
+      POSTGRES_USER: bristo_m45c_owner
+      POSTGRES_PASSWORD: ${BRISTO_REAL_EVAL_POSTGRES_PASSWORD:?separate evaluation owner password required}
+      POSTGRES_DB: bristo_m45c_eval
+    ports:
+      - "127.0.0.1:5547:5432"
+    volumes:
+      - m45c_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bristo_m45c_owner -d bristo_m45c_eval"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+volumes:
+  m45c_data:
