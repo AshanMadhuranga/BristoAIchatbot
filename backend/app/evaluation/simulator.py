@@ -29,6 +29,7 @@ from app.models.domain import (
     ProductVariant,
 )
 from app.services.ai_orchestration import process_message
+from app.services.conversation_discovery import resolve_request
 from app.services.fact_grounding import render_fact, validate_fact
 from app.services.knowledge_retrieval import ProductAwareRetriever
 
@@ -202,14 +203,12 @@ class Simulator:
             session.add(source)
             session.flush()
             source_id = source.id
+        information, _ = resolve_request(analysis.discovery, previous_state)
         kind = {
             "price": "product",
             "specifications": "product",
             "comparison": "product",
-        }.get(
-            analysis.discovery.requested_information,
-            analysis.discovery.requested_information,
-        )
+        }.get(information, information)
         if kind not in {
             "product",
             "warranty",
