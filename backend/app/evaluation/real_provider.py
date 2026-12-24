@@ -1,4 +1,4 @@
-"""Real adapter wiring with an unavoidable mock HTTP boundary in this release."""
+"""Accepted mock adapter wiring, shared by explicitly scoped live sessions."""
 
 import hashlib
 import json
@@ -19,6 +19,12 @@ class MockSession:
 
     def __init__(self, ledger, transport):
         offline_settings()
+        from app.evaluation.real_ledger import Ledger, Manifest
+
+        if type(ledger) is not Ledger or type(ledger.manifest) is not Manifest:
+            raise ValueError(
+                "Offline mock sessions require the original offline ledger/profile"
+            )
         if type(transport) is not httpx.MockTransport:
             raise ValueError("Only explicit mock HTTP transport is implemented")
         self.ledger, self.raw = ledger, transport
@@ -58,6 +64,12 @@ class MockSession:
         ):
             raise ValueError("Stateless structured requests only")
         identifier = self.ledger.reserve(kind, payload)
+        if hasattr(self, "before_dispatch"):
+            try:
+                self.before_dispatch(identifier, kind, payload)
+            except Exception:
+                self.ledger.unknown(identifier)
+                raise
         started = time.monotonic()
         queue = Queue(maxsize=1)
 
@@ -89,9 +101,10 @@ class MockSession:
                 if kind == "embeddings"
                 else None
             )
-            self.ledger.finish(
-                identifier, response.json(), elapsed, embedding_key=embedding_key
-            )
+            data = response.json()
+            if hasattr(self, "validate_response"):
+                self.validate_response(data, kind)
+            self.ledger.finish(identifier, data, elapsed, embedding_key=embedding_key)
             return response
         except Empty:
             self.ledger.unknown(identifier, time.monotonic() - started)
@@ -136,9 +149,14 @@ class RecordingProvider:
 
 class ProfileEmbedding:
     def __init__(self, session):
+        from app.evaluation.live_transport import LiveSession
+
+        if type(session) not in {MockSession, LiveSession}:
+            raise ValueError(
+                "Explicit mock or authorized live embedding session required"
+            )
         self.session = session
-        # Deliberately not the real model name: fixture vectors cannot masquerade
-        # as paid vectors even when a real model ID is configured in a manifest.
+        # Qualified session profiles distinguish real and synthetic vector spaces.
         self.model = session.profile
         self.provider = OpenAIEmbeddingProvider(
             session.settings, transport=session.transport
