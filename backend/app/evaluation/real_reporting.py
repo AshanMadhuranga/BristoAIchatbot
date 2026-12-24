@@ -119,10 +119,15 @@ def report(runner):
         }
         for r in rows
     ]
+    accounting = runner.session.ledger.snapshot()
+    live = accounting.get("mode") in {
+        "controlled_live_evaluation",
+        "controlled_live_mock_http",
+    }
     return {
         "milestone": "4.5C-offline-implementation",
-        "mode": "mock_http_not_real_ai_accuracy",
-        "model_approved": False,
+        "mode": accounting["mode"] if live else "mock_http_not_real_ai_accuracy",
+        "model_approved": accounting["mode"] == "controlled_live_evaluation",
         "dataset_digest": bundle_digest(),
         "model": runner.session.ledger.manifest.model,
         "embedding_profile": runner.embedder.model,
@@ -152,7 +157,7 @@ def report(runner):
             if language
         },
         "turns": safe_rows,
-        "accounting": runner.session.ledger.snapshot(),
+        "accounting": accounting,
     }
 
 
