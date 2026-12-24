@@ -83,6 +83,18 @@ def main():
                 try:
                     with engine.connect() as db:
                         assert db.scalar(text("SELECT current_database()")) == DATABASE
+                        nonce = env.get("BRISTO_M45D_NONCE")
+                        if nonce:
+                            if len(nonce) != 32 or any(
+                                c not in "0123456789abcdef" for c in nonce
+                            ):
+                                raise ValueError("Invalid disposable runner marker")
+                            db.exec_driver_sql(
+                                "ALTER DATABASE bristo_m45c_eval SET bristo.disposable_nonce = '"
+                                + nonce
+                                + "'"
+                            )
+                            db.commit()
                     break
                 except OperationalError:
                     if time.monotonic() >= deadline:
