@@ -438,3 +438,104 @@ accounting, cooperative deadlines, unsent-draft context and pending native revie
 CSV consumers must filter `record_type=turn` for turn-only analyses. No real-model
 quality, security audit, historical 4.4 expiry root-cause resolution or 4.5C
 readiness/authorization is claimed.
+
+## Post-acceptance manual continuity correction
+
+Manual evaluation subsequently exposed two uncovered transitions: a size-only
+reply after a price/warranty clarification, and a language-only change while that
+clarification was pending. The manual adapter supplied the fixture helper's
+default `general` topic for messages that did not ask a new question. The shared
+merger treated that as an explicit replacement, and retrieval correctly searched
+the wrong resulting topic. No approved fact or eligibility rule was at fault.
+
+The incoming discovery contract now distinguishes `requested_information=null`
+(also accepted when omitted) from explicit `general`. The shared merge resolves
+omission against the active request and exact predicates, while stored discovery
+state remains concrete and subject to the same database validation. Product/size
+corrections and requirement-only/language-only edits retain the goal. Explicit
+new topics, greeting/closing and previously closed conversations reset it; a
+conversation reset starts without inherited state. Explicit `general` is still
+general, not a signal to revive an earlier price/warranty request. Unchanged
+information/language preferences retain their existing provenance.
+
+The deterministic simulator topic vector now uses that same resolved request;
+a size-only warranty reply therefore embeds for warranty rather than defaulting
+to product information. No factual answer is hardcoded. All prices, warranty
+periods and conditions still come from eligible approved evidence. Scripted
+fixtures keep their explicit existing topics. The OpenAI adapter's contract
+instructions describe the nullable semantics, but no real provider is enabled
+or evaluated by this correction.
+
+Examples within one fictional conversation:
+
+```text
+/start
+Nonstick frying pan price
+24cm
+28cm
+Please answer in English
+warranty
+/reset
+Nonstick fry pan ekak price kiyada
+Please answer in English
+24cm
+/end
+```
+
+The price clarification resolves to TEST-NF-24 and approved LKR 3,850; its warranty
+is 12 months with all approved conditions. General information is not a promise
+that richer specifications exist. Unknown/contradictory input still clarifies
+without committing a replacement goal. Review and handoff requirements remain.
+
+Focused validation is complete. Three automated pre-implementation cases failed,
+reproducing both reported defects (price, warranty and language-only flows) in
+80.43 seconds. There are 37 new permanent cases: 23 contract/adapter/merge unit
+cases and 14 isolated integration cases. The unit run passed 23 in 2.77 seconds.
+The affected six-module run recorded 280 passed, one failed and one warning in
+1395.28 seconds. Its sole failure was the existing manual-example control's old
+expectation that requirement-only edits discard the price/warranty topic.
+That control now expects the retained topic and asserts the approved price,
+compatibility and warranty citations. Two expected outcomes changed; the factual
+checks were strengthened. The final focused run passed 38 cases, with 64
+deselected, in 147.00 seconds, including all 31 documented manual examples.
+Across those runs all 281 distinct affected cases passed; this is not a claim
+of one uninterrupted clean 281-case run. Ruff and Git diff checks passed. The
+migration head remains `a31d8e20c647`; the guarded runner reported no schema drift.
+
+The persistent evaluation container occupied the documented fixed test port, so
+the initial guarded attempt refused it without touching data. The user authorized
+a temporary stop/restart of that container; only disposable PostgreSQL fixtures
+were used for reproduction and validation. The original container was restarted
+and verified healthy with its unchanged ID and named volume. No persistent
+evaluation data was imported, retired or reset. Evidence is retained under
+`backend/test-results/manual-continuity/`.
+
+The shared incoming contract and discovery merger are production-facing changes;
+stored schema, factual grounding, mandatory review and eligibility protections
+are unchanged. Real-provider interpretation remains unevaluated and the manual
+mock retains its documented vocabulary limits.
+
+After focused validation, the user authorized exactly one guarded full run. On
+2026-12-24 (Asia/Colombo), it collected and passed all **698 cases** (the previous
+661 plus 37 new cases), with **0 failures, 0 errors, 0 skipped and 1 warning**,
+in **1965.91 seconds (32:45)**. The guarded command took 2002.28 seconds including
+setup, post-test schema checks and disposable cleanup; the persistent restart
+followed in its `finally` block. No repeat full run was performed. The warning
+was Starlette TestClient's `httpx` deprecation; dependency changes are outside this
+correction. Final Ruff and Git diff checks passed; Alembic head is
+`a31d8e20c647` and the disposable schema check found no upgrade operations.
+
+The persistent evaluation container was restored healthy with its original ID
+and named volume. Read-only before/after counts and row fingerprints matched for
+all 30 public tables, including 15 variants, 60 publications, 247 review events,
+6 conversations and 27 messages. No invalid publication approval was found.
+The original container was never recreated or reconfigured, preserving its
+credentials; no persistent evaluation data was changed by the tests. Docker
+Desktop initially required starting, before this single suite began. Normal
+development containers were not started by this validation.
+
+The historical `document-eligibility` expiry regression passed in this run;
+its earlier intermittent failure's root cause is still not established. This
+validation does not claim to resolve that historical uncertainty or evaluate
+real providers. Independent acceptance review of the continuity correction is
+the remaining next step; no Milestone 4.5C work is authorized.
