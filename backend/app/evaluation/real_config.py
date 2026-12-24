@@ -1,4 +1,4 @@
-"""Separate evaluation identity. This release permits MOCK HTTP ONLY."""
+"""Separate evaluation identity with unchanged offline defaults and explicit scopes."""
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -85,7 +85,7 @@ def check_identity(connection):
 
 
 class EvaluationScope:
-    """Explicit, offline-only admission seam into the ordinary engine."""
+    """Typed evaluation admission; live sessions additionally require bound receipts."""
 
     def __init__(self, environment, runtime, settings):
         if type(environment) is not RealEnvironment:
@@ -93,6 +93,7 @@ class EvaluationScope:
         self.environment, self.runtime, self.settings = environment, runtime, settings
 
     def validate(self, engine, provider, retriever):
+        from app.evaluation.live_transport import LiveSession
         from app.evaluation.real_provider import ProfileEmbedding, RecordingProvider
 
         if (
@@ -101,12 +102,17 @@ class EvaluationScope:
             or type(provider) is not RecordingProvider
             or type(retriever.embedder) is not ProfileEmbedding
             or provider.session is not retriever.embedder.session
-            or not provider.session.offline_only
+            or (
+                not provider.session.offline_only
+                and type(provider.session) is not LiveSession
+            )
             or self.settings != offline_settings()
         ):
             raise ValueError("Offline evaluation dependencies required")
         with engine.connect() as connection:
             check_identity(connection)
+        if type(provider.session) is LiveSession:
+            provider.session.authorize_context()
         return self.settings
 
     def admission(self, session, source):
