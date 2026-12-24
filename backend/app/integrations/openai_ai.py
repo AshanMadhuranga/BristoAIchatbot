@@ -51,6 +51,11 @@ revocations, and replace only for an explicit replacement or clearing of all
 requirements. Null constraints retain the previous requirements. Never silently
 drop an unrevoked requirement. requested_predicates lists the canonical predicates
 explicitly requested (for example size_cm or coating); use null for a broad topic.
+requested_information is null when the latest message does not change the
+information request (size/product clarification, requirement edit or language-only
+change). Use general only for an explicit request for general information. The
+server retains the previous topic/predicates when omitted and resets them for
+an explicit new_topic/greeting/closing or a previously closed conversation.
 Do not substitute a compatibility requirement for a requested price, warranty or
 specific product attribute. intent=refund means a requested refund action and must
 hand off; informational return/refund-policy questions use intent=policy and
