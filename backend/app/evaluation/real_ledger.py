@@ -332,7 +332,9 @@ class Ledger:
                 (
                     incoming,
                     outgoing,
-                    self.manifest.cost(row[0], incoming, outgoing),
+                    self.manifest.reconciled_cost(row[0], incoming, outgoing, cached)
+                    if hasattr(self.manifest, "reconciled_cost")
+                    else self.manifest.cost(row[0], incoming, outgoing),
                     seconds,
                     identifier,
                 ),
