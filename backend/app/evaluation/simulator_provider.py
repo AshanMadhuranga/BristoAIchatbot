@@ -215,6 +215,8 @@ def conservative_delta(message, delta, intent):
         "answer",
         "new",
         "topic",
+        "general",
+        "information",
         "hello",
         "hi",
         "bye",
@@ -265,7 +267,7 @@ def interpret(message, language="en", explicit_language=None):
         if any(w in text.split() for w in ("ekak", "kiyada", "wena", "mata"))
         else language
     )
-    delta = {"action": "follow_up"}
+    delta = {"action": "follow_up", "requested_information": None}
     recognized = False
     topics = {
         "warranty": ("warranty", "warrenty", "වගකී", "உத்தரவாத"),
@@ -275,6 +277,7 @@ def interpret(message, language="en", explicit_language=None):
         "care": ("clean", "wash", "care", "පිරිසිදු", "சுத்த"),
         "cooking": ("cook", "recipe", "උය", "சமைய"),
         "comparison": ("compare", "comparison", "සසඳ", "ஒப்பிட"),
+        "general": ("general",),
         "specifications": (
             "specification",
             "size",
@@ -353,6 +356,12 @@ def interpret(message, language="en", explicit_language=None):
     if "clear requirements" in text:
         delta.update(constraints=[], constraints_action="replace")
         recognized = True
+    if (
+        delta.get("constraints") is not None
+        and delta.get("requested_information") == "specifications"
+        and not any(word_present(text, w) for w in ("specification", "size", "coating"))
+    ):
+        delta["requested_information"] = None
     intent = "product_information"
     for words, value in (
         (("complaint", "damaged", "broken", "පැමිණිලි", "புகார்"), "complaint"),
