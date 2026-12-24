@@ -119,7 +119,7 @@ def write_example(directory):
 
 
 def terminal(runner, directory, *, read=input, write=print):
-    write(DISCLOSURE)
+    write(DISCLOSURE if runner.session.offline_only else "PAID FICTIONAL EVALUATION: actual requests consume the approved ledger. Model claims are server-rendered, UNSENT and require human review. Fictional input only; no delivery or scheduling.")
     write(
         "/start /reset /end /history /inspect /report /export /help /exit; type fictional customer text. No /semantic override."
     )
