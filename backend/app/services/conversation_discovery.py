@@ -722,6 +722,7 @@ def execute_turn(
                 language=source_language,
                 kinds=kinds,
                 lexical=True,
+                observer=getattr(retriever, "observer", None),
                 **selection,
             )
             found = provider_call(
