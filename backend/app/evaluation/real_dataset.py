@@ -231,7 +231,7 @@ def index_prepared(environment, embedder):
 
     if type(embedder) is not ProfileEmbedding:
         raise ValueError(
-            "Explicit offline profile embedder required; paid indexing unavailable"
+            "Explicit scoped profile embedder required"
         )
     owner = engine_for(environment, admin=True)
     try:
