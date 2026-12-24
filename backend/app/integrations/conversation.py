@@ -75,7 +75,9 @@ class DiscoveryDelta(StrictModel):
     ) = Field(max_length=4)
     constraints_action: Literal["add", "remove", "replace"]
     requested_predicates: list[Predicate] | None = Field(max_length=3)
-    requested_information: Information
+    # Incoming delta only: null/omitted means retain the current request.
+    # Stored discovery state always resolves this to a concrete Information.
+    requested_information: Information | None
     evidence: list[PreferenceEvidence] = Field(max_length=7)
 
     @model_validator(mode="before")
@@ -89,6 +91,7 @@ class DiscoveryDelta(StrictModel):
                 "replace" if value.get("constraints") == [] else "add",
             )
             value.setdefault("requested_predicates", None)
+            value.setdefault("requested_information", None)
         return value
 
     @model_validator(mode="after")
