@@ -91,6 +91,7 @@ class PgvectorRetriever:
         lexical=False,
         category_id=None,
         kinds=None,
+        observer=None,
     ):
         if not 0 <= min_score <= 1:
             raise ValueError("Invalid retrieval threshold")
@@ -102,6 +103,7 @@ class PgvectorRetriever:
             category_id,
         )
         self.variant_id, self.lexical = variant_id, lexical
+        self.observer = observer
         self.kinds = kinds or {
             "product",
             "instructions",
@@ -229,6 +231,8 @@ class PgvectorRetriever:
                 )
                 if len(sources) == 3:
                     break
+        if self.observer is not None:
+            self.observer(sources)
         return RetrievalResult(sources, embedded.usage)
 
     def applicable(self, revision):
