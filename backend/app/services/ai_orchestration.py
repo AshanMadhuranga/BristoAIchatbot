@@ -570,7 +570,8 @@ class InvalidInboundSource(ValueError):
 
 
 def process_message(
-    engine, message_id, provider, retriever, *, before_claim=None, before_finalize=None
+    engine, message_id, provider, retriever, *, before_claim=None, before_finalize=None,
+    evaluation_scope=None,
 ):
     """No automatic retry of an existing/stale job; no automatic customer-facing action.
 
@@ -579,11 +580,33 @@ def process_message(
     callers whose admission rules require the absence of a processing claim.
     Both hooks run with the source locked before conversation/processing locks.
     """
-    settings = get_settings()
+    if evaluation_scope is not None:
+        from app.evaluation.real_config import EvaluationScope
+
+        if type(evaluation_scope) is not EvaluationScope:
+            raise AIProviderError("configuration")
+        settings = evaluation_scope.validate(engine, provider, retriever)
+        original_claim, original_finalize = before_claim, before_finalize
+
+        def scoped_claim(session, source):
+            evaluation_scope.admission(session, source)
+            if original_claim:
+                original_claim(session, source)
+
+        def scoped_finalize(session, source, claim_id):
+            evaluation_scope.admission(session, source)
+            if original_finalize:
+                original_finalize(session, source, claim_id)
+            elif original_claim:
+                original_claim(session, source)
+
+        before_claim, before_finalize = scoped_claim, scoped_finalize
+    else:
+        settings = get_settings()
     from app.services.discovery_integrity import requires_discovery
 
     conversation_mode = settings.ai_conversation_enabled
-    if conversation_mode and (
+    if conversation_mode and evaluation_scope is None and (
         provider.name != "mock"
         or settings.ai_provider != "mock"
         or settings.ai_openai_enabled
