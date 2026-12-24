@@ -159,6 +159,23 @@ def covering_sources(
     return []
 
 
+def resolve_request(delta, previous):
+    """Resolve an omitted delta without conflating it with explicit general."""
+    previous = previous or {}
+    if (
+        delta.action in {"new_topic", "greeting", "closing"}
+        or previous.get("phase") == "closed"
+    ):
+        previous = {}
+    if delta.requested_information is not None:
+        return delta.requested_information, delta.requested_predicates
+    return previous.get("requested_information", "general"), (
+        delta.requested_predicates
+        if delta.requested_predicates is not None
+        else previous.get("requested_predicates")
+    )
+
+
 def propose_discovery(
     engine,
     understanding,
@@ -185,6 +202,7 @@ def propose_discovery(
         for k in ("response_language", "language_explicit", "market")
         if k in state
     }
+    information, predicates = resolve_request(delta, state)
     if (
         delta.action in {"switch", "new_topic", "greeting"}
         or state.get("phase") == "closed"
@@ -196,6 +214,15 @@ def propose_discovery(
             for key, value in state.get("preferences", {}).items()
             if key in {"language", "market", "intended_use", "constraints"}
         }
+        if (
+            delta.action == "switch"
+            and delta.requested_information is None
+            and state.get("phase") != "closed"
+            and "requested_information" in state.get("preferences", {})
+        ):
+            retained["requested_information"] = copy.deepcopy(
+                state["preferences"]["requested_information"]
+            )
         if (
             "constraints" in retained
             and delta.action == "switch"
@@ -240,8 +267,8 @@ def propose_discovery(
         language_explicit=bool(understanding.explicit_language)
         or state.get("language_explicit", False),
         intent=understanding.intent,
-        requested_information=delta.requested_information,
-        requested_predicates=delta.requested_predicates,
+        requested_information=information,
+        requested_predicates=predicates,
         phase="closed" if delta.action == "closing" else "active",
         market=delta.market or state.get("market") or market,
     )
@@ -263,6 +290,11 @@ def propose_discovery(
     for key, value in values.items():
         if value is None:
             continue
+        if (
+            key in {"requested_information", "language"}
+            and preferences.get(key, {}).get("value") == value
+        ):
+            continue  # An unchanged preference retains its original provenance.
         evidence = evidence_by_field.get(key)
         # Extraction is inferred unless a canonical scalar is literally anchored
         # in the latest customer message. Provider confidence alone never confirms.
@@ -367,7 +399,7 @@ def propose_discovery(
             previous
             and previous.get("comparison_variants")
             and delta.action in {"follow_up", "refine"}
-            and delta.requested_information
+            and state["requested_information"]
             in {
                 "comparison",
                 "specifications",
@@ -417,7 +449,7 @@ def propose_discovery(
             conflict = len(candidates) != len(set(comparison))
             comparison = [str(v.id) for v in candidates]
             complete = (
-                delta.requested_information == "comparison"
+                state["requested_information"] == "comparison"
                 and len(set(comparison)) == 2
                 and not conflict
             )
