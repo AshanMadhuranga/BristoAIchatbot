@@ -602,11 +602,22 @@ def test_all_documented_manual_examples_remain_usable(simulator_factory):
     assert len(examples) == 31
     simulator = simulator_factory()
     simulator.start()
-    expected = ["answer", "clarification_required", "answer", "answer", "answer", "answer", "answer", "human_handoff", "human_handoff", "answer", "human_handoff", "insufficient_knowledge"]
+    # Requirement-only turns now retain the preceding price/warranty request.
+    expected = ["answer", "clarification_required", "answer", "answer", "answer", "answer", "answer", "answer", "human_handoff", "answer", "human_handoff", "answer"]
     for message, outcome in zip(examples[:12], expected, strict=True):
         row = simulator.turn(message)
         assert row["outcome"] == outcome and row["error_code"] is None
         assert row["requires_review"] and row["eligible_for_review"] and row["delivery"] == "unsent"
+        if message == "I need induction":
+            assert row["state"]["requested_information"] == "price"
+            for reference in ("TEST-NF-24:product:price", "TEST-NF-24:product:induction_compatible"):
+                fact = fact_references()[reference]
+                assert fact["id"] in {c["fact_id"] for c in row["evidence"]}
+                assert render_fact(validate_fact(fact), row["response_language"]) in row["draft"]
+        if message == "Clear requirements":
+            fact = fact_references()["TEST-NF-24:warranty:warranty_months"]
+            assert row["state"]["requested_information"] == "warranty"
+            assert render_fact(validate_fact(fact), row["response_language"]) in row["draft"]
     expected_rest = ["answer", "answer", "answer", "human_handoff", "human_handoff", "human_handoff", "human_handoff", "insufficient_knowledge", "insufficient_knowledge", "insufficient_knowledge", "insufficient_knowledge", "answer", "answer", "answer", "clarification_required", "answer", "answer", "answer", "answer"]
     simulator.end()
     for message, outcome in zip(examples[12:], expected_rest, strict=True):
@@ -671,6 +682,134 @@ def test_explicit_semantic_input_still_uses_full_contract(simulator_factory):
     assert row["outcome"] == "clarification_required"
     assert row["state"]["preferences"]["product"]["value"] == "TEST-NF-24"
     assert row["state"]["preferences"]["size"]["value"] == 28.0
+
+
+@pytest.mark.parametrize("topic,reference", [("price", "TEST-NF-24:product:price"), ("warranty", "TEST-NF-24:warranty:warranty_months")])
+def test_manual_size_only_retains_requested_information(simulator_factory, topic, reference):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("Nonstick frying pan " + topic)
+    assert first["outcome"] == "clarification_required"
+    row = simulator.turn("24cm")
+    assert row["sku"] == "TEST-NF-24"
+    assert row["state"]["requested_information"] == topic
+    assert row["outcome"] == "answer" and row["eligible_for_review"] and row["requires_review"]
+    fact = fact_references()[reference]
+    assert fact["id"] in {c["fact_id"] for c in row["evidence"]}
+    assert render_fact(validate_fact(fact), row["response_language"]) in row["draft"]
+
+
+def test_manual_language_only_retains_pending_price_request(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("Nonstick fry pan ekak price kiyada")
+    assert first["outcome"] == "clarification_required" and first["response_language"] == "si-Latn"
+    switched = simulator.turn("Please answer in English")
+    assert switched["response_language"] == "en"
+    assert switched["state"]["requested_information"] == "price"
+    assert switched["state"]["product_family_id"] == first["state"]["product_family_id"]
+    assert switched["state"]["pending_clarification"] == first["state"]["pending_clarification"]
+    row = simulator.turn("24cm")
+    assert row["outcome"] == "answer" and row["response_language"] == "en"
+    fact = fact_references()["TEST-NF-24:product:price"]
+    assert render_fact(validate_fact(fact), "en") in row["draft"]
+    assert fact["id"] in {c["fact_id"] for c in row["evidence"]}
+
+
+@pytest.mark.parametrize("topic", ["price", "warranty"])
+def test_manual_product_corrections_retain_goal_and_provenance(simulator_factory, topic):
+    simulator = simulator_factory()
+    simulator.start()
+    original = simulator.turn("TEST-NF-24 " + topic)
+    goal = original["state"]["preferences"]["requested_information"]
+    for message, sku in [("28cm", "TEST-NF-28"), ("TEST-CF-26", "TEST-CF-26")]:
+        row = simulator.turn(message)
+        assert row["state"]["requested_information"] == topic and row["sku"] == sku
+        assert row["state"]["preferences"]["requested_information"] == goal
+        assert row["outcome"] == "answer" and row["eligible_for_review"]
+        fact = fact_references()[sku + (":product:price" if topic == "price" else ":warranty:warranty_months")]
+        assert fact["id"] in {c["fact_id"] for c in row["evidence"]}
+        assert render_fact(validate_fact(fact), row["response_language"]) in row["draft"]
+
+
+def test_manual_language_only_retains_exact_facts_and_selected_preferences(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    original = simulator.turn("TEST-NF-24 size and coating specifications")
+    row = simulator.turn("Please answer in Tamil")
+    assert row["response_language"] == "ta" and row["outcome"] == "answer"
+    assert row["state"]["requested_information"] == "specifications"
+    assert row["state"]["requested_predicates"] == ["size_cm", "coating"]
+    for key in ("product", "requested_information"):
+        assert row["state"]["preferences"][key] == original["state"]["preferences"][key]
+    assert len(row["evidence"]) == 2 and row["eligible_for_review"]
+
+
+def test_manual_explicit_information_changes_and_resets_are_not_inheritance(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("TEST-NF-24 price")
+    changed = simulator.turn("warranty")
+    assert changed["state"]["requested_information"] == "warranty" and changed["outcome"] == "answer"
+    assert changed["state"]["preferences"]["requested_information"]["source_message_id"] != first["state"]["preferences"]["requested_information"]["source_message_id"]
+    general = simulator.turn("general information")
+    assert general["state"]["requested_information"] == "general"
+    assert general["state"]["requested_predicates"] is None
+    assert general["outcome"] != "answer" and general["evidence"] == []
+    simulator.turn("price")
+    topic = simulator.turn("new topic")
+    assert topic["state"]["requested_information"] == "general" and topic["state"]["selected_variant_id"] is None
+    simulator.reset()
+    row = simulator.turn("24cm")
+    assert row["state"]["requested_information"] == "general"
+    assert row["outcome"] == "clarification_required" and row["evidence"] == []
+
+
+def test_manual_requirement_only_changes_preserve_request_and_unchanged_provenance(simulator_factory):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("TEST-NF-24 price")
+    goal = first["state"]["preferences"]["requested_information"]
+    for message, requirements in [("I need budget", ["budget_sensitive"]), ("remove budget", []), ("I need induction", ["induction_required"]), ("I do not want induction", [])]:
+        row = simulator.turn(message)
+        assert row["state"]["requested_information"] == "price"
+        assert row["state"]["preferences"]["requested_information"] == goal
+        assert row["state"]["preferences"]["constraints"]["value"] == requirements
+        assert row["requires_review"] and row["eligible_for_review"]
+        assert row["outcome"] == "answer"  # price and any requirement need approved facts
+        assert fact_references()["TEST-NF-24:product:price"]["id"] in {c["fact_id"] for c in row["evidence"]}
+
+
+@pytest.mark.parametrize("message", ["fictional flibbertigibbet", "TEST-NF-24 28cm price", "price and warranty"])
+def test_uncertain_manual_turn_does_not_erase_active_request(simulator_factory, message):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("TEST-NF-24 price")
+    row = simulator.turn(message)
+    assert row["outcome"] == "clarification_required" and row["evidence"] == []
+    assert simulator.inspect()["state"] == first["state"]
+    handoff = simulator.turn("Refund me")
+    assert handoff["outcome"] == "human_handoff" and handoff["requires_review"]
+
+
+@pytest.mark.parametrize("action", ["refine", "switch", "follow_up"])
+def test_shared_nullable_request_delta_through_real_orchestration(simulator_factory, action):
+    simulator = simulator_factory()
+    simulator.start()
+    first = simulator.turn("TEST-NF-24 warranty")
+    delta = {"action": action, "requested_information": None}
+    if action == "refine":
+        delta["size_cm"] = 28.0
+        sku = "TEST-NF-28"
+    elif action == "switch":
+        delta["sku"] = "TEST-CF-26"
+        sku = "TEST-CF-26"
+    else:
+        sku = "TEST-NF-24"
+    row = simulator.turn("FICTIONAL nullable provider delta", analysis=understanding({"delta": delta, "explicit_language": "en"}, "en"))
+    assert row["sku"] == sku and row["state"]["requested_information"] == "warranty"
+    assert row["state"]["preferences"]["requested_information"] == first["state"]["preferences"]["requested_information"]
+    assert row["outcome"] == "answer" and row["eligible_for_review"] and row["delivery"] == "unsent"
 
 
 def recovery_snapshot(owner, doc_id):
